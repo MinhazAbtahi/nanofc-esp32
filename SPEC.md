@@ -12,6 +12,7 @@ decision.
 | MCU | ESP32-C3, single RISC-V core, no FPU, 4 MB flash | [compat] |
 | Motor pins (38 kHz PWM, 10-bit duty) | RL=GPIO4, RR=GPIO3, FR=GPIO1, FL=GPIO0 | [compat] |
 | Motor index order | 0=RL, 1=RR, 2=FR, 3=FL (Rear-Left, Rear-Right, Front-Right, Front-Left) | [compat] |
+| Prop rotation (from top) | FL and RR clockwise, RL and FR counter-clockwise (`YAW_REVERSE` = 0) | [compat] |
 | I2C | SDA=GPIO6, SCL=GPIO7, 400 kHz | [compat] |
 | IMU | MPU6050 (addr 0x68/0x69) | [compat] |
 | Barometer | BMP280 (addr 0x76/0x77) | [compat] |

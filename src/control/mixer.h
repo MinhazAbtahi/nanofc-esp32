@@ -3,9 +3,10 @@
 //
 // Convention (SPEC §2): roll + = right bank, pitch + = nose up, yaw + = nose
 // right. Roll/pitch signs are fixed by geometry; the yaw signs depend on prop
-// rotation direction, which the stock configuration does not record — they are set to the
-// assumption "(RL, FR) spin CW, (RR, FL) spin CCW (viewed from top)" and can
-// be flipped at runtime with the YAW_REVERSE parameter (bench-verified hop).
+// rotation. Stock layout (viewed from top): FL and RR spin CW, RL and FR spin
+// CCW. A prop's reaction torque turns the body opposite to its spin, so yaw +
+// (nose right, CW) speeds up the CCW pair RL+FR: signs {+1, -1, +1, -1}.
+// For a frame with all props reversed, set YAW_REVERSE = 1.
 #pragma once
 
 #include "../estimation/quaternion.h"
