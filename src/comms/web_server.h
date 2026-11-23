@@ -132,7 +132,7 @@ private:
         json::Val val;
         bool ok = json::parseFlat(body, [&](char* k, json::Val& v) {
             if (!strcasecmp(k, "name")) {
-                snprintf(name, sizeof(name), "%s", v.str);
+                snprintf(name, sizeof(name), "%.19s", v.str);
             } else if (!strcasecmp(k, "value")) {
                 val = v;
             }

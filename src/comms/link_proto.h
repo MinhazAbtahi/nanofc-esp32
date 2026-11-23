@@ -63,7 +63,7 @@ inline bool parseLinkMsg(char* body, LinkMsg& m) {
         } else if (!strcasecmp(k, "althold") && v.kind == K::Bool) {
             m.hasAlthold = true; m.althold = v.boolean;
         } else if (!strcasecmp(k, "cmd") && v.kind == K::Str) {
-            snprintf(m.cmd, sizeof(m.cmd), "%s", v.str);
+            snprintf(m.cmd, sizeof(m.cmd), "%.23s", v.str);
         } else if (!strcasecmp(k, "ping") && v.kind == K::Num) {
             m.hasPing = true; m.ping = (int32_t)v.num;
         }

@@ -9,6 +9,11 @@ using namespace fc;
 
 void setup() {
     Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+    // USB serial: never wait for a PC that isn't reading. Prints (including
+    // a few from the flight task) must drop rather than stall the loop.
+    Serial.setTxTimeoutMs(0);
+#endif
     delay(200);
     Serial.printf("\n%s %s (ESP32-C3)\n", config::FIRMWARE_NAME, config::FIRMWARE_VERSION);
 
