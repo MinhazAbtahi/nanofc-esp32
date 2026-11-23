@@ -12,6 +12,7 @@
 #include "../comms/telemetry.h"
 #include "../comms/dashboard.h"
 #include "../comms/ota.h"
+#include "../comms/link.h"
 
 namespace fc {
 
@@ -66,8 +67,8 @@ public:
             server_.send(200, "application/json", s.c_str());
         });
         server_.on("/param", HTTP_POST, [this]() { handleParam(); });
-        server_.on("/cmd", HTTP_POST, [this]() { handleCmd(); });
-        server_.on("/control", HTTP_POST, [this]() { handleControl(); });
+        server_.on("/cmd", HTTP_POST, [this]() { handleLink(true); });
+        server_.on("/control", HTTP_POST, [this]() { handleLink(false); });
         server_.on("/update", HTTP_POST,
                    [this]() { handleUpdateDone(); },
                    [this]() { handleUpdateUpload(); });
@@ -150,80 +151,20 @@ private:
         server_.send(set ? 200 : 404, "application/json", resp.c_str());
     }
 
-    void handleCmd() {
-        peer_ = server_.client().remoteIP();
-        char body[128];
-        snprintf(body, sizeof(body), "%s", server_.arg("plain").c_str());
-        char cmd[24] = {0};
-        json::parseFlat(body, [&](char* k, json::Val& v) {
-            if (!strcasecmp(k, "cmd")) snprintf(cmd, sizeof(cmd), "%s", v.str);
-        });
-        bool ok = true;
-        if (!cmd[0]) ok = false;
-        else if (!strcasecmp(cmd, "arm")) {
-            queueCommandSimple(CmdType::Arm);
-            g_ctrl.lastMs = millis();  // operator input counts toward the link timer
-        }
-        else if (!strcasecmp(cmd, "disarm")) queueCommandSimple(CmdType::Disarm);
-        else if (!strcasecmp(cmd, "calgyro")) queueCommandSimple(CmdType::CalibGyro);
-        else if (!strcasecmp(cmd, "althold")) { g_ctrl.altholdReq = !g_ctrl.altholdReq; }
-        else if (!strcasecmp(cmd, "reboot")) queueCommandSimple(CmdType::Reboot);
-        else ok = false;
-        cors();
-        std::string resp = ok ? "{\"ok\":true,\"queued\":true}"
-                              : "{\"ok\":false,\"error\":\"unknown cmd\"}";
-        server_.send(ok ? 200 : 400, "application/json", resp.c_str());
-    }
-
-    void handleControl() {
+    // /cmd and /control share the link handler (link.h) with WebSocket/UDP.
+    void handleLink(bool isCmd) {
         peer_ = server_.client().remoteIP();
         char body[256];
         snprintf(body, sizeof(body), "%s", server_.arg("plain").c_str());
-        ControlInput c;  // apply in one shot, then commit
-        c.mode = g_ctrl.mode;
-        c.thrust = g_ctrl.thrust;
-        c.roll = g_ctrl.roll;
-        c.pitch = g_ctrl.pitch;
-        c.yaw = g_ctrl.yaw;
-        c.altholdReq = g_ctrl.altholdReq;
-        int armReq = -1;  // -1 none, 0 disarm, 1 arm
-        bool ok = json::parseFlat(body, [&](char* k, json::Val& v) {
-            if (!strcasecmp(k, "mode")) {
-                FlightMode m;
-                if (modeFromName(v.str, m)) c.mode = m;
-            } else if (!strcasecmp(k, "arm")) {
-                armReq = v.boolean ? 1 : 0;
-            } else if (!strcasecmp(k, "thrust")) {
-                c.thrust = clampf(v.num, 0.0f, 1.0f);
-            } else if (!strcasecmp(k, "roll")) {
-                c.roll = clampf(v.num, -180.0f, 180.0f);
-            } else if (!strcasecmp(k, "pitch")) {
-                c.pitch = clampf(v.num, -180.0f, 180.0f);
-            } else if (!strcasecmp(k, "yaw")) {
-                c.yaw = clampf(v.num, -500.0f, 500.0f);
-            } else if (!strcasecmp(k, "althold")) {
-                c.altholdReq = v.boolean;
-            }
-        });
-        if (ok) {
-            g_ctrl.mode = c.mode;
-            g_ctrl.thrust = c.thrust;
-            g_ctrl.roll = c.roll;
-            g_ctrl.pitch = c.pitch;
-            g_ctrl.yaw = c.yaw;
-            g_ctrl.altholdReq = c.altholdReq;
-            g_ctrl.everReceived = true;
-            g_ctrl.lastMs = millis();
-        }
-        // Queue arm/disarm only after the thrust above is committed: the
-        // flight task (higher priority) may run the arm check the instant the
-        // command is queued, and must judge it on this packet's thrust, not
-        // the previous one. Disarm is honoured even if the body was malformed.
-        if (armReq == 1 && ok) queueCommandSimple(CmdType::Arm);
-        else if (armReq == 0) queueCommandSimple(CmdType::Disarm);
+        LinkReply r = handleLinkMessage(LINK_HTTP, body, millis());
         cors();
-        server_.send(ok ? 200 : 400, ok ? "application/json" : "application/json",
-                     ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"bad request\"}");
+        std::string resp;
+        if (r.ok) {
+            resp = (isCmd && r.queued) ? "{\"ok\":true,\"queued\":true}" : "{\"ok\":true}";
+        } else {
+            resp = std::string("{\"ok\":false,\"error\":\"") + r.error + "\"}";
+        }
+        server_.send(r.ok ? 200 : r.httpStatus, "application/json", resp.c_str());
     }
 
     // ---- OTA ----

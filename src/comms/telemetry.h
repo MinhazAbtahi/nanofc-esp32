@@ -6,6 +6,7 @@
 #include "../storage/params.h"
 #include "../control/arming.h"
 #include "json.h"
+#include "link.h"
 
 namespace fc {
 
@@ -56,6 +57,11 @@ inline void buildTelemetry(std::string& out) {
     w.str("armRefusal", Arming::refusalName((Arming::Refusal)g_state.armRefusal));
     w.numi("altHoldState", (int32_t)g_state.altHoldState);
     w.numi("uptimeMs", (int32_t)g_state.uptimeMs);
+    w.endObj();
+    w.beginObj("link");
+    w.str("pilot", linkName(pilotLock().holder(millis())));
+    w.numi("ws", (int32_t)linkStats().wsClients);
+    w.boolean("udp", linkStats().udpActive);
     w.endObj();
 }
 

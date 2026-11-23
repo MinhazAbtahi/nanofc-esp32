@@ -31,7 +31,12 @@ tools/        telemetry logger, plotter
   timer-driven 1 kHz flight task (IMU → estimate → control → PWM only) +
   low-priority comms task; loop rate and jitter reported in telemetry.
 - **Web**: dashboard at `http://nanofc-esp32.local/` (or `192.168.4.1` in AP mode)
-  with live telemetry, virtual sticks, live PID tuning (no reboot), OTA upload.
+  with live telemetry, live PID tuning (no reboot), OTA upload, and a
+  full-screen **touch controller** for phones (dual virtual sticks, hold-to-arm,
+  big DISARM, expo/rate settings, Bluetooth gamepad support).
+- **Fast link**: WebSocket on port 81 (sticks at 50 Hz, telemetry pushed at
+  20 Hz) and UDP on port 4210 for native apps, with a pilot lock so only one
+  device steers at a time (any device can always disarm). See SPEC §7.
 - **API** (compatible with the stock firmware): `/telemetry /params /param /cmd
   /control /update` — OTA refuses uploads while armed or motors active.
 - **Safety**: link-loss / IMU / low-battery / sustained-tilt failsafes,
@@ -62,7 +67,7 @@ firmware and runs the host tests on every push.
 ## Host tests (no hardware needed)
 
 ```bash
-bash tools/run_tests.sh           # 257 checks across 8 suites
+bash tools/run_tests.sh           # 310 checks across 9 suites
 ```
 
 ## What happens if the firmware fails

@@ -165,7 +165,33 @@ resets the link-loss timer.
 `roll pitch yaw` (deg), `qw..qz`, `rates[3]` + `ratesTarget[3]` (deg/s),
 `gyro[3]` (deg/s raw), `acc[3]` (g), `motors[4]`, `voltage` (V pack),
 `loopRate`, `armed`, `mode`, `landed`, plus ours: `rc{...}` (last control input
-+ age), `baro{agl,vz,conf}`, `state{jitterUs,imuOk,failsafeFlags,armRefusal,uptimeMs}`.
++ age), `baro{agl,vz,conf}`, `state{jitterUs,imuOk,failsafeFlags,armRefusal,uptimeMs}`,
+`link{pilot,ws,udp}` (who holds the pilot lock, WebSocket client count, UDP active).
+
+### Fast control link [ours]
+
+HTTP POST is too slow for flying, so the same messages also travel over:
+
+| Transport | Port | Use | Direction |
+|---|---|---|---|
+| WebSocket (RFC 6455, text frames) | 81 | browser dashboard / phones | client → sticks at ~50 Hz; server → telemetry at 20 Hz |
+| UDP (one JSON object per datagram) | 4210 | native apps (Android, Unity, PC) | client → sticks; server → telemetry at 20 Hz to the last sender (2 s) |
+
+Messages are the `/control` body plus `"cmd"` (same names as `/cmd`) and
+`"ping":<int>`, answered with `{"t":"pong","ping":<int>,"pilot":bool}`.
+Errors come back as `{"t":"err","error":"..."}`. All transports share one
+handler (`src/comms/link.h`), so the rules are identical everywhere:
+
+- **Pilot lock**: the first link that sends control (sticks, mode, arm, cmd)
+  becomes the pilot; others get `"another device is in control"` until the
+  pilot disconnects or is silent for `CTRL_LINK_MS` + 0.5 s (so a silent pilot
+  is always disarmed by the link-loss failsafe before anyone can take over).
+- **Disarm is never locked**: any connected device can always stop the motors.
+- Only control fields refresh the link-loss timer; pings do not.
+- Mode changes go through the flight task (rate loop reset on change).
+- Limits: WebSocket frames ≤ 512 bytes, unfragmented; 3 WebSocket clients.
+  One UDP peer at a time: while it is active (sent within 2 s), datagrams
+  from any other address may disarm but cannot steer or take the telemetry.
 
 ## 8. Sensors
 

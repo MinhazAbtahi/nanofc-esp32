@@ -24,6 +24,8 @@
 #include "../comms/ota.h"
 #include "../comms/cli.h"
 #include "../comms/mavlink.h"
+#include "../comms/ws_server.h"
+#include "../comms/udp_link.h"
 
 #include <esp_timer.h>
 #include <esp_system.h>
@@ -55,6 +57,8 @@ static BaroAltitude baro;
 
 // ---- Comms-task-owned modules ----
 static WebComms web;
+static WsServer wsLink;    // port 81: browser/phone control + telemetry push
+static UdpLink udpLink;    // port 4210: native-app control + telemetry
 static Cli cli;
 static MavlinkOut mavlink;
 static StatusLed led;
@@ -475,6 +479,8 @@ static void flightTask(void*) {
 
 static void commsTask(void*) {
     web.begin();
+    wsLink.begin();
+    udpLink.begin();
     mavlink.begin(Params::instance().u8("MAV_ENABLE") != 0);
     Params& p = Params::instance();
     uint32_t lastSaveMs = 0;
@@ -482,6 +488,8 @@ static void commsTask(void*) {
     for (;;) {
         uint32_t nowMs = millis();
         web.poll();
+        wsLink.poll(nowMs);
+        udpLink.poll(nowMs);
         cli.poll();
         if (p.u8("MAV_ENABLE")) mavlink.poll(nowMs);
         if (p.dirty() && nowMs - lastSaveMs >= 2000) {

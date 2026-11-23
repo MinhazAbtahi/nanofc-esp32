@@ -10,13 +10,14 @@ void test_attitude();
 void test_controllers();
 void test_failsafe_arming();
 void test_params();
+void test_link();
 
 int main() {
     struct { const char* name; void (*fn)(); } suites[] = {
         {"quaternion", test_quaternion}, {"filters", test_filters},
         {"pid", test_pid}, {"mixer", test_mixer}, {"attitude", test_attitude},
         {"controllers", test_controllers}, {"failsafe_arming", test_failsafe_arming},
-        {"params", test_params}};
+        {"params", test_params}, {"link", test_link}};
     for (auto& s : suites) {
         SUITE(s.name);
         s.fn();
