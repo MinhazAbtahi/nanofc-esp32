@@ -1,0 +1,22 @@
+name: NanoFC-ESP32 CI
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PlatformIO
+        run: pip install platformio
+      - name: Build ESP32-C3 firmware
+        run: pio run -e nanofc_c3
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/run_tests.sh
