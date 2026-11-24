@@ -16,6 +16,8 @@ public:
     static constexpr uint8_t BATT_LOW = 1 << 2;
     static constexpr uint8_t BATT_CRIT = 1 << 3;
     static constexpr uint8_t TILT = 1 << 4;
+    // Set by the app (not by update()) while the link-loss descent runs.
+    static constexpr uint8_t DESCEND = 1 << 5;
 
     struct Params {
         uint32_t linkTimeoutMs = 1000;  // no /control update while armed
@@ -65,6 +67,11 @@ public:
     // Flags that force a disarm.
     static bool disarmFlags(uint8_t f) {
         return (f & (LINK | IMU | BATT_CRIT | TILT)) != 0;
+    }
+    // Flags that must disarm at once. LINK is excluded: the app may answer
+    // link loss with a controlled descent first (control/descent.h).
+    static bool hardFlags(uint8_t f) {
+        return (f & (IMU | BATT_CRIT | TILT)) != 0;
     }
     uint8_t flags() const { return flags_; }
 

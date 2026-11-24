@@ -30,8 +30,10 @@ public:
         float d = clampf(duty01, 0.0f, 1.0f);
         uint32_t duty = (uint32_t)(d * maxDuty_ + 0.5f);
         if (invert_) duty = maxDuty_ - duty;
-        ledcWrite(pins_[idx], duty);
         out_[idx] = d;
+        if (duty == lastDuty_[idx]) return;   // skip the LEDC call when nothing changed
+        lastDuty_[idx] = duty;
+        ledcWrite(pins_[idx], duty);
     }
 
     void allOff() { for (int i = 0; i < 4; i++) write(i, invert_ ? 1.0f : 0.0f); }
@@ -46,6 +48,7 @@ private:
     uint8_t res_ = 10;
     bool invert_ = false;
     float out_[4] = {0, 0, 0, 0};
+    uint32_t lastDuty_[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
 };
 
 }  // namespace fc

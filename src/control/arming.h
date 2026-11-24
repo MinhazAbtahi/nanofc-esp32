@@ -17,7 +17,8 @@ public:
         Failsafe,
         Crash,
         OtaPending,
-        ThrottleHigh
+        ThrottleHigh,
+        OutputFault
     };
 
     static const char* refusalName(Refusal r) {
@@ -31,6 +32,7 @@ public:
             case Refusal::Crash: return "crash latched (armreset)";
             case Refusal::OtaPending: return "unconfirmed ota image";
             case Refusal::ThrottleHigh: return "throttle not low";
+            case Refusal::OutputFault: return "motor outputs not ready";
         }
         return "unknown";
     }
@@ -45,6 +47,8 @@ public:
         // Commanded thrust at or below ARM_THR_MAX. Defaults to false so a
         // caller that forgets to fill it in can never arm into high thrust.
         bool throttleLow = false;
+        // Motor PWM channels attached. Defaults to false for the same reason.
+        bool outputsOk = false;
     };
 
     Refusal requestArm(const Preconditions& c) {
@@ -56,6 +60,7 @@ public:
         if (!c.calibrated) return Refusal::NotCalibrated;
         if (c.failsafeActive) return Refusal::Failsafe;
         if (!c.throttleLow) return Refusal::ThrottleHigh;
+        if (!c.outputsOk) return Refusal::OutputFault;
         armed_ = true;
         return Refusal::None;
     }

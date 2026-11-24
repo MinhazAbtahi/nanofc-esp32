@@ -12,6 +12,7 @@ class AdcBattery {
 public:
     void begin(int pin) {
         pin_ = pin;
+        pinMode(pin_, ANALOG);   // configure as an ADC channel first (else the core logs an error)
         analogSetPinAttenuation(pin_, ADC_11db);
         started_ = true;
         readOnce();  // first read primes the ADC

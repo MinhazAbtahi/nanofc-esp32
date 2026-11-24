@@ -7,6 +7,8 @@ Work top to bottom. Do not skip a failed item; fix and repeat before the next.
 - [ ] Motor pins verified against the board silkscreen/pads: RL=GPIO4, RR=GPIO3,
       FR=GPIO1, FL=GPIO0. This is the stock map, but it is not yet proven on your
       board — `motortest` below will reveal mistakes safely (props off).
+- [ ] Battery sensing is OFF by default (`BATT_SENSE` = 0): GPIO2 is not wired on the
+      stock board and floats. After fitting a divider, `set BATT_SENSE 1`.
 - [ ] Battery divider on GPIO2: **GPIO2 is a strapping pin**. Confirm the board
       still boots and still enters flashing mode with the divider wired and
       battery plugged (2:1 divider holds ~1.7–2.1 V; if your board refuses to
@@ -21,7 +23,11 @@ Work top to bottom. Do not skip a failed item; fix and repeat before the next.
 - [ ] Firmware flashes and boots; serial prints banner + driver probe results.
 - [ ] Wi-Fi AP appears: SSID `nanofc-esp32-<chipid>`, password `abc12345`,
       dashboard at http://192.168.4.1/ (or `nanofc-esp32.local` on an STA network).
-- [ ] `/telemetry` answers and `loopRate` ≈ 1000, `jitterUs` small (< 100).
+- [ ] `/telemetry` answers and `loopRate` ≈ 500, `jitterUs` small (< 150),
+      `missedTicks` not climbing, `loopBodyMaxUs` well below the 2000 us period. If the rate
+      is low: `loopBodyUs` ≥ ~900 means the loop body is too slow for the
+      period; a small `loopBodyUs` with high `jitterUs`/`missedTicks` means
+      Wi-Fi preemption. `get LOOP_RATE_HZ` over CLI confirms the configured rate.
 
 ## 2. Sensors (phase 2)
 
@@ -38,7 +44,8 @@ Work top to bottom. Do not skip a failed item; fix and repeat before the next.
 - [ ] `motortest 0 30` spins **rear-left** only; 1=RR, 2=FR, 3=FL. Any other
       mapping → fix `PIN_MOTOR` order in `config.h`.
 - [ ] Motors stop instantly on disarm, link loss (kill Wi-Fi), and `motortest`
-      timeout (2 s auto-off).
+      timeout (2 s auto-off). Any other command (or `motortest off`) also
+      cancels a running motor test.
 - [ ] Mixer sign check (disarmed, bench rig, IMU only): tilt right by hand →
       rate PID should drive **left** motors up in telemetry preview
       (`motors` preview is overridden by motor test; use a debug build or

@@ -5,6 +5,7 @@
 #include "../app/state.h"
 #include "../storage/params.h"
 #include "../control/arming.h"
+#include "../control/autotune.h"
 #include "json.h"
 #include "link.h"
 
@@ -39,7 +40,7 @@ inline void buildTelemetry(std::string& out) {
     w.num("roll", g_ctrl.roll);
     w.num("pitch", g_ctrl.pitch);
     w.num("yaw", g_ctrl.yaw);
-    w.boolean("althold", g_ctrl.altholdReq);
+    w.boolean("althold", g_state.altholdReq);
     w.numi("ageMs", (int32_t)g_state.linkAgeMs);
     w.endObj();
     w.beginObj("baro");
@@ -49,6 +50,13 @@ inline void buildTelemetry(std::string& out) {
     w.endObj();
     w.beginObj("state");
     w.num("jitterUs", g_state.jitterUs);
+    w.num("loopBodyUs", g_state.loopBodyUs);
+    w.num("loopBodyMaxUs", g_state.loopBodyMaxUs);
+    w.num("tImuUs", g_state.tImuUs);
+    w.num("tEstUs", g_state.tEstUs);
+    w.num("tCtlUs", g_state.tCtlUs);
+    w.num("tPwmUs", g_state.tPwmUs);
+    w.numi("missedTicks", (int32_t)g_state.missedTicks);
     w.boolean("imuOk", g_state.imuOk);
     w.boolean("baroOk", g_state.baroOk);
     w.boolean("calibrated", g_state.calibrated);
@@ -63,6 +71,14 @@ inline void buildTelemetry(std::string& out) {
     w.numi("ws", (int32_t)linkStats().wsClients);
     w.boolean("udp", linkStats().udpActive);
     w.endObj();
+    w.beginObj("tune");
+    w.numi("state", (int32_t)g_state.tuneState);        // 0 idle, 1 running, 2 done, 3 aborted
+    w.numi("axis", (int32_t)g_state.tuneAxis);
+    w.numi("cycles", (int32_t)g_state.tuneCycles);
+    w.str("reason", RelayTuner::reasonName((RelayTuner::Reason)g_state.tuneReason));
+    w.num("ku", g_state.tuneKu).num("tu", g_state.tuneTu).num("amp", g_state.tuneAmp);
+    w.num("kp", g_state.tuneKp).num("ki", g_state.tuneKi).num("kd", g_state.tuneKd);
+    w.endObj();
 }
 
 inline void buildParams(std::string& out) {
@@ -71,7 +87,7 @@ inline void buildParams(std::string& out) {
     Params& p = Params::instance();
     for (int i = 0; i < p.count(); i++) {
         const Param& prm = p.at(i);
-        w.beginObj("");
+        w.elObj();
         w.str("name", prm.name);
         switch (prm.type) {
             case PType::F32: w.num("value", *(float*)prm.ptr); w.str("type", "f32"); break;

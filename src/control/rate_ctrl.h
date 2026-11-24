@@ -36,6 +36,7 @@ public:
     }
 
     void reset() { for (auto& p : pid_) p.reset(); }
+    void resetAxis(int a) { if (a >= 0 && a < 3) pid_[a].reset(); }
 
     // Gate all three integrators (see Pid::setIntegratorActive). The app
     // enables them only while armed with thrust >= I_THR_MIN.

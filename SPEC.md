@@ -166,7 +166,8 @@ resets the link-loss timer.
 `roll pitch yaw` (deg), `qw..qz`, `rates[3]` + `ratesTarget[3]` (deg/s),
 `gyro[3]` (deg/s raw), `acc[3]` (g), `motors[4]`, `voltage` (V pack),
 `loopRate`, `armed`, `mode`, `landed`, plus ours: `rc{...}` (last control input
-+ age), `baro{agl,vz,conf}`, `state{jitterUs,imuOk,failsafeFlags,armRefusal,uptimeMs}`,
++ age), `baro{agl,vz,conf}`,
+`state{jitterUs,loopBodyUs,loopBodyMaxUs,missedTicks,imuOk,failsafeFlags,armRefusal,uptimeMs}`,
 `link{pilot,ws,udp}` (who holds the pilot lock, WebSocket client count, UDP active).
 
 ### Fast control link [ours]
@@ -196,14 +197,22 @@ handler (`src/comms/link.h`), so the rules are identical everywhere:
 
 ## 8. Sensors
 
-- **MPU6050**: ±500 dps / ±4 g, hardware DLPF 188 Hz, burst-read 14 bytes per
-  loop. Software LPF per §3. Gyro calibration command averages 2 s at rest and
+- **MPU6050**: ±500 dps / ±4 g, hardware DLPF 188 Hz. Gyro (6-byte burst) is
+  read every loop; the full 14-byte accel+gyro burst every `ACC_DECIM`-th loop
+  (accel is a slow correction signal, the last sample is held). Software LPF
+  per §3. Gyro calibration command averages 2 s at rest and
   stores `CAL_GYR_X/Y/Z` (persisted).
 - **BMP280**: normal mode, temperature ×1 / pressure ×4 oversampling, IIR ×4,
-  ~60 ms standby. Altitude from calibrated pressure with QNH
+  62.5 ms standby (`ctrl_meas` = 0x2F, `config` = 0x28; ~13 samples/s). The
+  flight task polls every `BARO_POLL_MS` and discards duplicate conversions, so
+  each sample is fed once. Compensation is the datasheet float variant
+  (`bmp280_comp.h`, unit-tested against the datasheet reference).
+  Altitude from calibrated pressure with QNH
   (`BMP_QNH`, default 101325 Pa), low-passed; climb rate = LPF'd derivative.
   Confidence [ours]: 1.0 decaying with altitude sample jitter and staleness
-  (fresh = < 300 ms); feeds the ≥ 0.4 gate.
+  (fresh = < 300 ms, fully stale at 900 ms); feeds the ≥ 0.4 gate. Staleness is
+  evaluated every loop (`BaroAltitude::tick`), so a baro that stops delivering
+  drops `ready()`/confidence to 0 and releases altitude hold.
 
 ## 9. Parameters
 
@@ -218,6 +227,17 @@ failsafe thresholds, battery divider/cells, idle/arm/I thresholds) on the
 next loop when it changes. Exceptions that need a reboot: `LOOP_RATE_HZ`,
 `PWM_FREQ`, `PWM_RES`, `PWM_INVERT`, `WIFI_*`, `MAV_ENABLE`.
 
+Per-step filter/estimator constants (`ACC_WEIGHT`, `LEVEL_WEIGHT`, `RATE_LPF`,
+`GYRO_BIAS_LPF`, `PID_*_DLPF`) are specified for a 1000 Hz loop
+(`config::REF_LOOP_HZ`) and rescaled to the rate the loop actually runs at, so
+changing `LOOP_RATE_HZ` — or a loop that cannot keep up — does not retune the
+aircraft. While disarmed the rescale follows the measured rate; armed it holds.
+
+NVS commits stall the CPU (and the flight loop) for tens of ms, so they are
+only ever made by the comms task and never while armed: parameter edits are
+applied immediately and flushed ≤ 2 s after disarm; gyro-cal results and the
+OTA-confirm latch are handed to the comms task by the flight task.
+
 The stock dashboard exposes only `WIFI_TX_POWER` and has `CTL_*` sliders
 that have no effect in the stock firmware. NanoFC-ESP32 makes them real: define aliases in
 `src/storage/params.cpp` if your dashboard's exact `CTL_*` names differ from
@@ -226,17 +246,27 @@ the names here. Full table: run `params` over CLI or `GET /params`.
 ## 10. Scheduling [ours — main improvement over a free-running loop]
 
 - `flight_task` (priority 10): fixed-loop, driven by `esp_timer` at
-  `LOOP_RATE_HZ` (default 1000) via task notification. IMU read + estimate +
-  control + mixer + PWM only. Measured dt clamped to [0.2, 5] ms. Loop rate and
-  worst-case jitter reported in telemetry.
+  `LOOP_RATE_HZ` (default 500; measured loop body ~1 ms on the C3, so 1 kHz saturates it) via task notification. IMU read + estimate +
+  control + mixer + PWM only. Measured dt clamped to [0.2, 5] ms. Loop rate
+  (1/mean dt), jitter peak, loop-body execution time (avg/peak) and the count
+  of timer ticks lost to overruns are reported in telemetry. Euler angles and
+  the angle controller run every `ATT_DECIM` loops (trig is software-float on
+  the FPU-less C3). The task is subscribed to the task watchdog with a
+  `FLIGHT_WDT_MS` (500 ms) timeout.
 - `comms_task` (priority 2): Wi-Fi, HTTP, CLI, MAVLink, param persistence
-  (dirty values flushed every 2 s), LED patterns. Never blocks the flight task;
+  (dirty values flushed every 2 s, only while disarmed), battery ADC, LED
+  patterns. WebSocket sends are non-blocking (a stalled client is skipped, then
+  dropped after 2 s; it can never hold up `/control` handling). Never blocks the flight task;
   flight task preempts it.
 - Cross-task data: `g_state` (written by flight, read by comms) and `g_ctrl`
-  (written by comms, read by flight) — single-writer per field, 32-bit aligned
-  values, torn reads acceptable for telemetry only. Commands cross via a
-  FreeRTOS queue.
-- No `double` in the hot path; `powf` only in the ~15 Hz baro read.
+  (stick values only; written by comms, read by flight) — single-writer per
+  field, 32-bit aligned values, torn reads acceptable for telemetry only.
+  Flight-owned state that comms wants changed (mode, altitude-hold request,
+  arm, ...) crosses via the FreeRTOS command queue; comms never writes it.
+- No `double` in the hot path; `powf` only in the ~13 Hz baro read.
+- Time base: the flight task derives milliseconds from the 64-bit
+  `esp_timer`, the same source as `millis()`, so link-age maths against comms
+  timestamps survives uptimes beyond 71 min (`micros()/1000` would wrap).
 
 ## 11. MAVLink (optional, `NANO_ENABLE_MAVLINK`)
 

@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <ctype.h>
+#include <stdint.h>
 
 namespace fc {
 namespace json {
@@ -49,8 +51,13 @@ public:
         key(k);
         s_ += "\"";
         for (const char* p = v ? v : ""; *p; p++) {
-            if (*p == '"' || *p == '\\') s_ += '\\';
-            s_ += *p;
+            unsigned char c = (unsigned char)*p;
+            if (c == '"' || c == '\\') { s_ += '\\'; s_ += (char)c; }
+            else if (c == '\n') s_ += "\\n";
+            else if (c == '\r') s_ += "\\r";
+            else if (c == '\t') s_ += "\\t";
+            else if (c < 0x20) { char u[8]; snprintf(u, sizeof(u), "\\u%04x", c); s_ += u; }
+            else s_ += (char)c;
         }
         s_ += "\"";
         return *this;
@@ -75,6 +82,14 @@ public:
         s_ += "]";
         first_ = false;
         inArr_ = false;
+        return *this;
+    }
+    // Object as an array element (no key). beginObj(k) is for object members.
+    Writer& elObj() {
+        if (!first_) s_ += ",";
+        s_ += "{";
+        first_ = true;
+        depthObj_++;
         return *this;
     }
     Writer& beginObj(const char* k) {
@@ -140,12 +155,39 @@ bool parseFlat(char* body, Cb cb) {
         Val v;
         if (*p == '"') {
             char* sv = ++p;
+            char* w = sv;   // unescape in place (output is never longer than input)
             while (*p && *p != '"') {
-                if (*p == '\\' && p[1]) p++;  // skip escaped char
-                p++;
+                if (*p == '\\' && p[1]) {
+                    p++;
+                    switch (*p) {
+                        case 'n': *w++ = '\n'; p++; break;
+                        case 'r': *w++ = '\r'; p++; break;
+                        case 't': *w++ = '\t'; p++; break;
+                        case 'b': *w++ = '\b'; p++; break;
+                        case 'f': *w++ = '\f'; p++; break;
+                        case 'u': {
+                            unsigned cp = 0;
+                            int n = 0;
+                            while (n < 4 && p[1 + n] && isxdigit((unsigned char)p[1 + n])) {
+                                char h = p[1 + n];
+                                cp = cp * 16 + (unsigned)(h <= '9' ? h - '0' : (h | 0x20) - 'a' + 10);
+                                n++;
+                            }
+                            p += 1 + n;
+                            if (cp < 0x80) { *w++ = (char)cp; }
+                            else if (cp < 0x800) { *w++ = (char)(0xC0 | (cp >> 6)); *w++ = (char)(0x80 | (cp & 0x3F)); }
+                            else { *w++ = (char)(0xE0 | (cp >> 12)); *w++ = (char)(0x80 | ((cp >> 6) & 0x3F)); *w++ = (char)(0x80 | (cp & 0x3F)); }
+                            break;
+                        }
+                        default: *w++ = *p++; break;   // \" \\ \/ and unknown: literal
+                    }
+                } else {
+                    *w++ = *p++;
+                }
             }
             if (!*p) return false;
-            *p++ = '\0';
+            *w = '\0';
+            p++;
             v.kind = Val::Kind::Str;
             snprintf(v.str, sizeof(v.str), "%s", sv);
         } else if (*p == 't') {

@@ -118,6 +118,11 @@ private:
         server_.sendHeader("Access-Control-Allow-Headers", "Content-Type");
     }
 
+    void tooLarge() {
+        cors();
+        server_.send(413, "application/json", "{\"ok\":false,\"error\":\"body too large\"}");
+    }
+
     void sendDashboard() {
         peer_ = server_.client().remoteIP();
         cors();
@@ -127,7 +132,9 @@ private:
     void handleParam() {
         peer_ = server_.client().remoteIP();
         char body[192];
-        snprintf(body, sizeof(body), "%s", server_.arg("plain").c_str());
+        const String& plain = server_.arg("plain");
+        if (plain.length() >= sizeof(body)) { tooLarge(); return; }   // never parse a truncated body
+        snprintf(body, sizeof(body), "%s", plain.c_str());
         char name[20] = {0};
         json::Val val;
         bool ok = json::parseFlat(body, [&](char* k, json::Val& v) {
@@ -142,10 +149,9 @@ private:
             server_.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}");
             return;
         }
+        // Persisting is deferred to the comms-task saver (<= 2 s, and never
+        // while armed): an NVS commit stalls the flight loop.
         bool set = setParamByType(name, val);
-        if (set) {
-            Params::instance().save();  // small writes; comms task pacing ok
-        }
         cors();
         std::string resp = set ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"unknown param\"}";
         server_.send(set ? 200 : 404, "application/json", resp.c_str());
@@ -155,7 +161,9 @@ private:
     void handleLink(bool isCmd) {
         peer_ = server_.client().remoteIP();
         char body[256];
-        snprintf(body, sizeof(body), "%s", server_.arg("plain").c_str());
+        const String& plain = server_.arg("plain");
+        if (plain.length() >= sizeof(body)) { tooLarge(); return; }
+        snprintf(body, sizeof(body), "%s", plain.c_str());
         LinkReply r = handleLinkMessage(LINK_HTTP, body, millis());
         cors();
         std::string resp;

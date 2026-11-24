@@ -15,7 +15,7 @@ src/
   control/    pid, rate_ctrl, attitude_ctrl, altitude_ctrl, failsafe, arming, mixer
   comms/      web server + dashboard, telemetry JSON, OTA, CLI, MAVLink (opt.)
   storage/    typed/versioned NVS parameter registry, calibration
-  app/        main, tasks (1 kHz flight loop + comms task), pins/config
+  app/        main, tasks (500 Hz flight loop + comms task), pins/config
 test/         host unit tests (plain g++, no toolchain needed)
 tools/        telemetry logger, plotter
 ```
@@ -28,7 +28,7 @@ tools/        telemetry logger, plotter
   correction 0.0002 while landed, rates LPF 0.2, gyro-bias LPF 0.001 — stock
   defaults, all runtime-tunable.
 - **Scheduling** (the main improvement over a free-running loop):
-  timer-driven 1 kHz flight task (IMU → estimate → control → PWM only) +
+  timer-driven 500 Hz flight task (IMU → estimate → control → PWM only) +
   low-priority comms task; loop rate and jitter reported in telemetry.
 - **Web**: dashboard at `http://nanofc-esp32.local/` (or `192.168.4.1` in AP mode)
   with live telemetry, live PID tuning (no reboot), OTA upload, and a
@@ -39,6 +39,16 @@ tools/        telemetry logger, plotter
   device steers at a time (any device can always disarm). See SPEC §7.
 - **API** (compatible with the stock firmware): `/telemetry /params /param /cmd
   /control /update` — OTA refuses uploads while armed or motors active.
+- **Link-loss descent**: if the link drops while flying (thrust above the
+  ground-idle floor, IMU healthy) the craft levels off and ramps thrust down
+  over `FS_DESC_S` seconds (default 4, `FS_DESC_FRAC` start fraction), then
+  disarms; `FS_DESC_S=0` restores disarm-at-once. IMU fault, critical battery
+  and crash still cut the motors immediately. Open loop (no baro on this board).
+- **Rate auto-tune**: dashboard *Tune* tab or CLI `tune <axis> [amp]`. A relay
+  test runs on the flight task at loop rate, aborts on 35° tilt / link loss /
+  disarm / 12 s, and proposes conservative Tyreus-Luyben gains.
+- **Gyro notch**: `GYRO_NOTCH_HZ` (0 = off) / `GYRO_NOTCH_Q`, one biquad per
+  axis ahead of the estimator, redesigned for the real loop rate.
 - **Safety**: link-loss / IMU / low-battery / sustained-tilt failsafes,
   motor-test-only-while-disarmed, arming preconditions (incl. throttle-low)
   with crash latch, rate I-term held at zero until real thrust.
@@ -60,7 +70,7 @@ pio device monitor                # 115200 8n1, CLI: help
 
 PlatformIO handles arduino-esp32 3.3.13 (pioarduino tag `55.03.313`) — no
 library dependencies; JSON and MAVLink are built in. Footprint on the default
-4 MB layout: **RAM 13.7 %, flash 91.8 %** of the 1.25 MB OTA app slot
+4 MB layout: **RAM 15.3 %, flash 93.0 %** of the 1.25 MB OTA app slot
 (measured with MAVLink enabled). CI (`.github/workflows/ci.yml`) builds the
 firmware and runs the host tests on every push.
 
@@ -92,7 +102,7 @@ checklist demands a tether until phase 5 passes.
 
 ## First flight path
 
-1. Flash, connect to Wi-Fi, open the dashboard, check `loopRate ≈ 1000`.
+1. Flash, connect to Wi-Fi, open the dashboard, check `loopRate ≈ 500`.
 2. Follow [BENCH_CHECKLIST.md](BENCH_CHECKLIST.md) top to bottom — motor index
    verification (props off) and the yaw-sign hop are the two things that must
    be checked on your own board.
@@ -108,13 +118,13 @@ MIT — see [LICENSE](LICENSE). Provenance notes are in
 
 - Motor pins, I2C pins and default tuning match the stock board; motor order
   and yaw direction still need bench verification.
-- The app image fills 91.8 % of the default 1.25 MB OTA slot. If a future
+- The app image fills 93.0 % of the default 1.25 MB OTA slot. If a future
   feature outgrows it, the options are a larger-app partition table (losing
   A/B OTA) or dropping MAVLink; both are one-line changes in
   `platformio.ini` / the partition CSV.
 - The stock firmware's dashboard should connect to this firmware (same
   endpoints); if it expects `CTL_*` parameter keys by exact name, add alias
   entries in `src/storage/params.cpp` — see SPEC §9.
-- Not yet implemented (roadmap in SPEC §12 / the rewrite plan): gyro notch
-  filter wiring, blackbox logging, ESP-NOW control, simulator link. The core
+- Not yet implemented (roadmap in SPEC §12 / the rewrite plan): blackbox
+  logging (needed to find the notch frequency), ESP-NOW control, simulator link. The core
   is structured so all of those are additive modules.

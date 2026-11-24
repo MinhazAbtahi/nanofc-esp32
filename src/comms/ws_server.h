@@ -7,6 +7,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <string>
+#include <errno.h>
+#include <lwip/sockets.h>
 #include "ws_codec.h"
 #include "link.h"
 #include "telemetry.h"
@@ -20,6 +22,8 @@ public:
     static constexpr uint32_t TELEMETRY_MS = 50;   // 20 Hz push
     static constexpr uint32_t IDLE_MS = 5000;      // dashboard pings every 1 s
     static constexpr uint32_t HANDSHAKE_MS = 3000;
+    static constexpr uint32_t STALL_MS = 2000;     // drop a client whose send buffer never drains
+    static constexpr uint32_t PARTIAL_MS = 5;      // max time spent finishing a partly-sent frame
 
     void begin() { server_.begin(); server_.setNoDelay(true); }
 
@@ -56,6 +60,7 @@ private:
         size_t hsLen = 0;
         ws::Decoder dec;
         uint32_t lastRxMs = 0;
+        uint32_t stallSince = 0;   // 0 = not stalled
     };
 
     void acceptNew(uint32_t nowMs) {
@@ -71,6 +76,7 @@ private:
             s.hsLen = 0;
             s.dec.reset();
             s.lastRxMs = nowMs;
+            s.stallSince = 0;
             return;
         }
         nc.stop();  // all slots busy
@@ -153,13 +159,39 @@ private:
 
     void sendText(int i, const char* d, size_t n) { sendFrame(i, ws::OP_TEXT, d, n); }
 
+    // Non-blocking send. WiFiClient::write() retries up to 10 x 1 s on a full
+    // send buffer, which would stall the whole comms task (and with it /control
+    // handling -> link-loss disarm) behind one slow client. Instead the frame
+    // goes out in a single MSG_DONTWAIT send:
+    //   - nothing accepted (buffer full): skip this frame, the stream stays
+    //     consistent; a client that stays stuck for STALL_MS is dropped.
+    //   - partially accepted: finish within a few ms or drop the client (a
+    //     torn frame would desync the stream).
     void sendFrame(int i, uint8_t op, const char* d, size_t n) {
         Slot& s = slots_[i];
-        uint8_t hdr[10];
-        size_t hl = ws::encodeHeader(op, n, hdr);
-        if (s.c.write(hdr, hl) != hl || (n && s.c.write((const uint8_t*)d, n) != n)) {
-            drop(i);  // short write would desync the stream
+        ws::buildFrame(op, d, n, frame_);
+        int fd = s.c.fd();
+        if (fd < 0) { drop(i); return; }
+        const uint8_t* p = (const uint8_t*)frame_.data();
+        size_t total = frame_.size(), sent = 0;
+        uint32_t t0 = millis();
+        while (sent < total) {
+            int r = ::send(fd, p + sent, total - sent, MSG_DONTWAIT);
+            if (r > 0) { sent += (size_t)r; continue; }
+            if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                if (sent == 0) {
+                    if (s.stallSince == 0) s.stallSince = millis() | 1;
+                    if (millis() - s.stallSince > STALL_MS) drop(i);
+                    return;                      // frame skipped, nothing torn
+                }
+                if (millis() - t0 > PARTIAL_MS) { drop(i); return; }
+                delay(1);
+                continue;
+            }
+            drop(i);                              // real socket error
+            return;
         }
+        s.stallSince = 0;
     }
 
     void sendClose(int i, uint16_t code) {
@@ -170,6 +202,7 @@ private:
     WiFiServer server_{PORT};
     Slot slots_[MAX_CLIENTS];
     std::string tel_;
+    std::string frame_;   // scratch for one outgoing frame
     uint32_t lastTelMs_ = 0;
 };
 

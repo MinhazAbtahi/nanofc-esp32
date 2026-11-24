@@ -57,6 +57,7 @@ void test_failsafe_arming() {
     ok.calibrated = true;
     ok.failsafeActive = false;
     ok.throttleLow = true;
+    ok.outputsOk = true;
     CHECK(am.requestArm(ok) == Arming::Refusal::None);
     CHECK(am.armed());
     CHECK(Arming::motorTestAllowed(am.armed()) == false);  // motor test blocked when armed
@@ -89,8 +90,13 @@ void test_failsafe_arming() {
     Arming::Preconditions unset = ok;
     unset.throttleLow = Arming::Preconditions{}.throttleLow;
     CHECK(am2.requestArm(unset) == Arming::Refusal::ThrottleHigh);
+    // Motor outputs that failed to attach block arming (and default to blocked).
+    bad = ok;
+    bad.outputsOk = false;
+    CHECK(am2.requestArm(bad) == Arming::Refusal::OutputFault);
+    CHECK(!am2.armed());
     // Every refusal has a human-readable name (shown on dashboard / CLI).
-    for (int r = 0; r <= (int)Arming::Refusal::ThrottleHigh; r++) {
+    for (int r = 0; r <= (int)Arming::Refusal::OutputFault; r++) {
         const char* n = Arming::refusalName((Arming::Refusal)r);
         CHECK(n != nullptr && n[0] != '\0' && strcmp(n, "unknown") != 0);
     }

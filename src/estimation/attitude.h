@@ -22,9 +22,12 @@ public:
         q_ = Quat{};
         ratesLp_.zero();
         bias_.zero();
+        biasRef_.zero();
     }
 
-    void setBias(const Vec3& b) { bias_ = b; }
+    // Sets the gyro bias and remembers it as the calibration reference that
+    // learning is confined to (see step()).
+    void setBias(const Vec3& b) { bias_ = b; biasRef_ = b; }
     void setAttitude(const Quat& q) { q_ = q.normalized(); }
 
     // gyroBody: raw gyro [rad/s, body frame]; accBody: acceleration [g].
@@ -37,39 +40,49 @@ public:
         ratesLp_.z += rateLpA_ * (g.z - ratesLp_.z);
 
         // Integrate attitude with filtered rates (body-frame rotation).
-        q_ = q_ * quatFromRotVec(ratesLp_ * dt);
-        q_.normalize();
+        // Fast small-angle forms: this runs every loop on an FPU-less core.
+        q_ = q_ * quatFromRotVecFast(ratesLp_ * dt);
+        quatRenormFast(q_);
 
-        // Accel correction: rotate toward measured gravity when plausible.
-        // We need the body-frame rotation d with d*meas = pred (see derivation
-        // in test_attitude), i.e. the error rotation from measured to
-        // predicted gravity, applied as q = q * d^accWeight.
-        float am = accBody.len();
-        if (am > 0.6f && am < 1.6f) {
+        // Accel correction (Mahony-style): rotate toward measured gravity when
+        // plausible. The error rotation is the cross product of the measured
+        // and predicted gravity directions (magnitude sin(angle), exact enough
+        // for the small per-step weights used); applied as q = q * d^accWeight.
+        float a2 = accBody.dot(accBody);
+        if (a2 > 0.36f && a2 < 2.56f) {   // |a| within 0.6..1.6 g
+            float inv = 1.0f / sqrtf(a2);
             Vec3 pred = quatRotateInv(q_, Vec3{0, 0, 1});  // gravity dir in body (NED)
-            Vec3 meas = accBody * (-1.0f / am);            // proper accel up -> gravity down
+            Vec3 meas = accBody * (-inv);                  // proper accel up -> gravity down
             Vec3 c = meas.cross(pred);
-            float sinA = c.len();
-            float cosA = clampf(meas.dot(pred), -1.0f, 1.0f);
-            float angle = atan2f(sinA, cosA);
-            if (sinA > 1e-8f && fabsf(angle) > 1e-8f) {
-                Quat corr = quatFromAxisAngle(c * (1.0f / sinA), angle * w_.accWeight);
-                q_ = (q_ * corr).normalized();
-            }
+            float h = 0.5f * w_.accWeight;
+            q_ = q_ * Quat{1.0f, c.x * h, c.y * h, c.z * h};
+            quatRenormFast(q_);
         }
 
         // Level correction while landed: pull roll/pitch to 0, keep yaw.
+        // Small-angle (the craft sits near level when landed): roll ~ 2(wx+yz),
+        // pitch ~ 2(wy-zx), no trig.
         if (landed) {
-            float roll, pitch, yaw;
-            quatToEuler(q_, roll, pitch, yaw);
-            q_ = (q_ * quatFromAxisAngle(Vec3{1, 0, 0}, -roll * w_.levelWeight) *
-                  quatFromAxisAngle(Vec3{0, 1, 0}, -pitch * w_.levelWeight))
-                     .normalized();
+            float roll = 2.0f * (q_.w * q_.x + q_.y * q_.z);
+            float pitch = 2.0f * (q_.w * q_.y - q_.z * q_.x);
+            float h = -0.5f * w_.levelWeight;
+            q_ = q_ * Quat{1.0f, roll * h, pitch * h, 0.0f};
+            quatRenormFast(q_);
 
             // Learn gyro bias from raw measurements (vehicle assumed still).
-            bias_.x += w_.biasAlpha * (gyroBody.x - bias_.x);
-            bias_.y += w_.biasAlpha * (gyroBody.y - bias_.y);
-            bias_.z += w_.biasAlpha * (gyroBody.z - bias_.z);
+            // Two guards against the "shake while landed" deadlock (a dragged
+            // bias keeps rates above the landed threshold, and bias only
+            // learns while landed): ignore samples that are clearly motion,
+            // and keep the learned value near the calibrated reference.
+            const float gate = 0.17f;   // rad/s (~10 deg/s) from the current bias
+            float ex = gyroBody.x - bias_.x, ey = gyroBody.y - bias_.y, ez = gyroBody.z - bias_.z;
+            if (fabsf(ex) < gate && fabsf(ey) < gate && fabsf(ez) < gate) {
+                // Uncalibrated (reference 0): MPU6050 zero-rate offsets can be large.
+                const float lim = (biasRef_.x == 0.0f && biasRef_.y == 0.0f && biasRef_.z == 0.0f) ? 0.5f : 0.1f;
+                bias_.x = clampf(bias_.x + w_.biasAlpha * ex, biasRef_.x - lim, biasRef_.x + lim);
+                bias_.y = clampf(bias_.y + w_.biasAlpha * ey, biasRef_.y - lim, biasRef_.y + lim);
+                bias_.z = clampf(bias_.z + w_.biasAlpha * ez, biasRef_.z - lim, biasRef_.z + lim);
+            }
         }
     }
 
@@ -81,7 +94,7 @@ public:
 private:
     Weights w_{};
     Quat q_{};
-    Vec3 ratesLp_{}, bias_{};
+    Vec3 ratesLp_{}, bias_{}, biasRef_{};
     float rateLpA_ = 0.2f;
 };
 
@@ -102,14 +115,23 @@ public:
     bool landed() const { return landed_; }
 
     bool step(const Vec3& accBody, const Vec3& ratesLp, float dt) {
-        float dev = fabsf(accBody.len() - 1.0f);
-        float rate = ratesLp.len();
+        // Squared comparisons: |  |a| - 1 | < th  <=>  (1-th)^2 < |a|^2 < (1+th)^2,
+        // so no sqrt per loop on the FPU-less core.
+        float a2 = accBody.dot(accBody);
+        float r2 = ratesLp.dot(ratesLp);
+        auto accWithin = [&](float th) {
+            if (th > 0.99f) th = 0.99f;
+            return a2 > (1.0f - th) * (1.0f - th) && a2 < (1.0f + th) * (1.0f + th);
+        };
+        const bool accNear = accWithin(p_.accTh), accFar = !accWithin(p_.accExitTh);
+        const bool rateNear = r2 < p_.rateTh * p_.rateTh;
+        const bool rateFar = r2 > p_.rateExitTh * p_.rateExitTh;
 
         if (landed_) {
-            if (dev > p_.accExitTh || rate > p_.rateExitTh) t_ += dt; else t_ = 0;
+            if (accFar || rateFar) t_ += dt; else t_ = 0;
             if (t_ >= p_.exitTime) { landed_ = false; t_ = 0; }
         } else {
-            if (dev < p_.accTh && rate < p_.rateTh) t_ += dt; else t_ = 0;
+            if (accNear && rateNear) t_ += dt; else t_ = 0;
             if (t_ >= p_.enterTime) { landed_ = true; t_ = 0; }
         }
         return landed_;

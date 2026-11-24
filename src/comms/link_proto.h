@@ -8,7 +8,8 @@
 //   "yaw":deg/s | torque
 //   "althold":true|false          altitude-hold request
 //   "arm":true|false              arm / disarm
-//   "cmd":"arm|disarm|calgyro|althold|reboot|armreset"
+//   "cmd":"arm|disarm|calgyro|althold|reboot|armreset|tune|tunestop"
+//   "axis":0|1|2, "amp":0.01..0.25   parameters of cmd "tune" (roll/pitch/yaw, relay torque)
 //   "ping":<int>                  echoed back as {"t":"pong","ping":<int>}
 #pragma once
 
@@ -31,6 +32,8 @@ struct LinkMsg {
     char cmd[24] = {0};
     bool hasPing = false;
     int32_t ping = 0;
+    int8_t axis = 0;         // auto-tune axis
+    float amp = 0.06f;       // auto-tune relay amplitude
 
     // Fields that steer the vehicle (refresh the link-loss timer, need the pilot lock).
     bool hasControl() const {
@@ -64,6 +67,10 @@ inline bool parseLinkMsg(char* body, LinkMsg& m) {
             m.hasAlthold = true; m.althold = v.boolean;
         } else if (!strcasecmp(k, "cmd") && v.kind == K::Str) {
             snprintf(m.cmd, sizeof(m.cmd), "%.23s", v.str);
+        } else if (!strcasecmp(k, "axis") && v.kind == K::Num) {
+            m.axis = (int8_t)clampf(v.num, 0.0f, 2.0f);
+        } else if (!strcasecmp(k, "amp") && v.kind == K::Num) {
+            m.amp = clampf(v.num, 0.01f, 0.25f);
         } else if (!strcasecmp(k, "ping") && v.kind == K::Num) {
             m.hasPing = true; m.ping = (int32_t)v.num;
         }

@@ -1,6 +1,7 @@
 // Dashboard HTML served at "/". Self-contained (inline CSS/JS), responsive.
 // Tabs: Overview (telemetry, commands, desktop sliders), Fly (full-screen
-// touch controller for phones, dual virtual sticks + gamepad), Params, Firmware.
+// touch controller for phones, dual virtual sticks + gamepad), Tune (relay
+// auto-tuner front end), Params, Firmware.
 // Transport: WebSocket on port 81 (sticks at 50 Hz, telemetry pushed at
 // 20 Hz) with automatic fallback to the HTTP API:
 // /telemetry, /params, /param, /cmd, /control, /update.
@@ -139,6 +140,36 @@ body.flying{overflow:hidden}
 <p class="dim">0=RL 1=RR 2=FR 3=FL &middot; link: WebSocket :81, UDP :4210 &middot; REST: /telemetry /params /param /cmd /control /update</p>
 </section>
 
+<section class="tab" id="t-tu">
+<div class="card">
+  <h3>Rate-loop auto-tune <label style="text-transform:none"><input type="checkbox" id="ten" onchange="tenChange(this)"> enable</label></h3>
+  <p class="dim">The relay runs <b>on the drone</b> at the flight-loop rate (this page only starts it and reads the result), so Wi-Fi latency does not skew the numbers.
+    Needs props on, a tether or a very safe hover, STAB or ACRO mode, and thrust above 20 %. It stops by itself on 35&deg; tilt, link loss, disarm or 12 s.</p>
+  <label class="vr">thrust <span id="tthv">0.00</span> (this page is the pilot while the tab is open and enabled)</label>
+  <input type="range" id="tthr" min="0" max="1" step="0.01" value="0">
+  <div class="row">
+    <button class="arm" onclick="armReq()">ARM</button>
+    <button class="dis" onclick="kill()">DISARM</button>
+    <button data-mode="STAB" onclick="setMode('STAB')">STAB</button>
+    <button data-mode="ACRO" onclick="setMode('ACRO')">ACRO</button>
+  </div>
+  <div class="row">
+    <label>axis <select id="tax"><option value="0">roll</option><option value="1">pitch</option><option value="2">yaw</option></select></label>
+    <label>amplitude <input type="number" id="tamp" value="0.06" min="0.01" max="0.25" step="0.01"></label>
+    <button id="tgo" onclick="tuneGo()">START</button>
+    <button class="dis" onclick="tuneStop()">STOP</button>
+  </div>
+  <div id="tst" class="dim">idle</div>
+  <div class="scroll"><table id="tres"></table></div>
+  <div class="row">
+    <label>apply scale <input type="number" id="tscl" value="0.8" min="0.3" max="1.2" step="0.05"></label>
+    <button id="tapply" onclick="tuneApply()" disabled>APPLY GAINS</button>
+  </div>
+  <p class="dim">Gains are Tyreus-Luyben (conservative). Roll/pitch set PID_RP_P/I/D; yaw sets PID_Y_P/I (yaw D untouched).
+    Lower the scale if the first hover feels twitchy; re-run after a prop or battery change. Applied values are live and saved with the other parameters.</p>
+</div>
+</section>
+
 <section class="tab" id="t-pa">
 <div class="card">
   <h3>Parameters</h3>
@@ -164,6 +195,7 @@ body.flying{overflow:hidden}
 <nav>
   <button class="on" data-t="t-ov" onclick="tab(this)">Overview</button>
   <button onclick="openFly()">Fly</button>
+  <button data-t="t-tu" onclick="tab(this)">Tune</button>
   <button data-t="t-pa" onclick="tab(this)">Params</button>
   <button data-t="t-fw" onclick="tab(this)">Firmware</button>
 </nav>
@@ -207,7 +239,7 @@ body.flying{overflow:hidden}
     <label>Haptic feedback <input type="checkbox" data-k="haptic"></label>
     <label>Gamepad (RT throttle, sticks, B = disarm) <input type="checkbox" data-k="gamepad"></label>
     <p class="dim">Releasing the right stick re-centres it; the throttle stays where you leave it.
-      If this page is hidden or the link drops for 1 s, the drone disarms (link-loss failsafe).</p>
+      If this page is hidden or the link drops for 1 s, the drone levels off and descends for a few seconds (FS_DESC_S), then disarms.</p>
     <button onclick="$('flyCfg').classList.remove('on')">Close</button>
   </div>
 </div>
@@ -246,7 +278,7 @@ function cmd(c){send({cmd:c},'/cmd');toast(c)}
 function setMode(m){send({mode:m})}
 function kill(){const o={arm:false};if(!wsSend(o))http('/cmd',{cmd:'disarm'});buzz([60,40,60])}
 function armReq(){
-  const thr=flyOn?ctl().thrust:(+$('thr').value||0);
+  const thr=flyOn?ctl().thrust:tuneOn()?(+$('tthr').value||0):(+$('thr').value||0);
   if(thr>0.04)return toast('lower throttle to arm');
   send({arm:true,thrust:0});
   setTimeout(()=>{if(T&&!T.armed)toast('arm refused: '+((T.state&&T.state.armRefusal)||'unknown'))},450);
@@ -254,7 +286,7 @@ function armReq(){
 function toggleAlt(){send({althold:!(T&&T.rc&&T.rc.althold)})}
 
 /* ---------- telemetry ---------- */
-const FS={1:'LINK LOST',2:'IMU FAULT',4:'BATTERY LOW',8:'BATTERY CRITICAL',16:'CRASH / TILT'};
+const FS={1:'LINK LOST',2:'IMU FAULT',4:'BATTERY LOW',8:'BATTERY CRITICAL',16:'CRASH / TILT',32:'AUTO-DESCENT'};
 function fsText(f){return Object.keys(FS).filter(k=>f&k).map(k=>FS[k]).join(' · ')}
 function horizon(el,r,p){el.style.transform='rotate('+(-r)+'deg)';el.style.top='calc(50% + '+Math.max(-60,Math.min(60,p*1.6))+'px)'}
 function onTel(j){
@@ -267,7 +299,7 @@ function onTel(j){
   $('fs').textContent=fs?'FAILSAFE: '+fsText(fs):'';$('fs').className=fs?'bad':'dim';
   $('pilot').textContent=(lk.pilot||'none')+(lk.ws!=null?' · ws clients '+lk.ws:'')+(lk.udp?' · udp':'');
   $('v').textContent=(T.voltage||0).toFixed(2);$('lr').textContent=(T.loopRate||0).toFixed(0)+' Hz';
-  $('jit').textContent='jitter '+(st.jitterUs||0).toFixed(0)+' us';
+  $('jit').textContent='jitter '+(st.jitterUs||0).toFixed(0)+' us · body '+(st.loopBodyUs||0).toFixed(0)+'/'+(st.loopBodyMaxUs||0).toFixed(0)+' us · missed '+(st.missedTicks||0);
   $('agl').textContent=(bar.agl||0).toFixed(2);$('vz').textContent=(bar.vz||0).toFixed(2);$('conf').textContent=(bar.conf||0).toFixed(2);
   for(let i=0;i<4;i++)$('m'+i).style.height=Math.max(2,(T.motors&&T.motors[i]||0)*100)+'%';
   document.querySelectorAll('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===T.mode));
@@ -282,6 +314,7 @@ function onTel(j){
   let w='';if(fs)w='⚠ '+fsText(fs);else if(lk.pilot&&lk.pilot!=='none'&&flyOn&&wsOk&&!amPilot)w='VIEW ONLY — another device is flying';
   else if(!st.calibrated)w='Gyro not calibrated (Overview → CAL GYRO)';
   $('warn').textContent=w;$('warn').className=fs?'bad':'warn';
+  tuneRender();
   connChips();
 }
 function connChips(){
@@ -332,6 +365,7 @@ let tick=0;
 setInterval(async()=>{
   tick++;let c=null;
   if(flyOn&&!document.hidden)c=ctl();
+  else if(tuneOn()&&!document.hidden){c={thrust:+$('tthr').value,roll:0,pitch:0,yaw:0};$('tthv').textContent=c.thrust.toFixed(2)}
   else if($('ven').checked&&!document.hidden){c={thrust:+$('thr').value,roll:+$('rol').value,pitch:+$('pit').value,yaw:+$('yv').value};
     $('tvt').textContent=c.thrust.toFixed(2);$('tvr').textContent=c.roll;$('tvp').textContent=c.pitch;$('tvy').textContent=c.yaw}
   if(!c)return;
@@ -355,7 +389,7 @@ function openFly(){
   try{if(!localStorage.getItem('nfcAck')){if(!confirm('Touch controller really moves the motors.\nFirst time: props OFF and verify directions.\nKeep this screen on: if it is hidden the drone disarms.'))return;localStorage.setItem('nfcAck','1')}}catch(e){}
   flyOn=true;$('fly').classList.add('on');document.body.classList.add('flying');sL.reset();sR.reset();fullscreen();
 }
-function closeFly(){if(T&&T.armed&&!confirm('Still armed: leaving stops control and the link-loss failsafe will disarm. Leave?'))return;
+function closeFly(){if(T&&T.armed&&!confirm('Still armed: leaving stops control and the link-loss failsafe will level off, descend and disarm. Leave?'))return;
   flyOn=false;$('fly').classList.remove('on');document.body.classList.remove('flying');if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
 function fullscreen(){const d=document.documentElement;
   if(!document.fullscreenElement&&d.requestFullscreen)d.requestFullscreen({navigationUI:'hide'}).then(()=>{try{screen.orientation.lock('landscape').catch(()=>{})}catch(e){}}).catch(()=>{})}
@@ -366,7 +400,7 @@ $('fly').addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ---------- tabs ---------- */
 function tab(b){document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
-  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x.id===b.dataset.t));if(b.dataset.t==='t-pa')pollParams()}
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x.id===b.dataset.t));if(b.dataset.t==='t-pa'||b.dataset.t==='t-tu')pollParams();if(b.dataset.t!=='t-tu')$('tthr').value=0}
 function venChange(c){if(c.checked&&!confirm('Careful: these really move the vehicle. Props off until verified.'))c.checked=false}
 
 /* ---------- params ---------- */
@@ -380,6 +414,36 @@ function renderParams(){const f=($('pf').value||'').toUpperCase();
 async function setP(n){const p=params.find(x=>x.name===n),raw=$('pv_'+n).value;
   const v=p&&p.type!=='str'?Number(raw):raw;if(p&&p.type!=='str'&&!isFinite(v))return toast('not a number');
   const j=await http('/param',{name:n,value:v});if(j&&j.ok)toast(n+' = '+raw+' (live)');pollParams()}
+
+/* ---------- auto-tune (front end: the relay itself runs in the firmware) ---------- */
+function tuneOn(){return $('ten').checked&&$('t-tu').classList.contains('on')}
+function tenChange(c){if(c.checked&&!confirm('Auto-tune spins the motors and rocks the drone on the chosen axis.\nProps on only with a tether or in a very safe hover, never held in a hand.\nThis page becomes the pilot while the Tune tab is open.'))c.checked=false;
+  if(!c.checked)$('tthr').value=0}
+function tuneGo(){if(!$('ten').checked)return toast('tick "enable" first');
+  send({cmd:'tune',axis:+$('tax').value,amp:+$('tamp').value},'/cmd');$('tapply').disabled=true}
+function tuneStop(){send({cmd:'tunestop'},'/cmd')}
+const TAX=['roll','pitch','yaw'];
+function pv(n){const p=params.find(x=>x.name===n);return p?p.value:null}
+function tuneProposal(tn){const s=+$('tscl').value||0.8,ax=tn.axis;
+  return ax<2?[['PID_RP_P',tn.kp*s],['PID_RP_I',tn.ki*s],['PID_RP_D',tn.kd*s]]:[['PID_Y_P',tn.kp*s],['PID_Y_I',tn.ki*s]]}
+function tuneRender(){const tn=(T&&T.tune)||{state:0};const names=['idle','running','done','aborted'];
+  let txt=names[tn.state]||'idle';
+  if(tn.state===1)txt='running on '+TAX[tn.axis]+' — cycle '+tn.cycles+' (keep thrust steady; STOP aborts)';
+  if(tn.state===3)txt='aborted: '+tn.reason;
+  if(tn.state===2)txt='done on '+TAX[tn.axis];
+  $('tst').textContent=txt;$('tst').className=tn.state===3?'bad':tn.state===2?'ok':'dim';
+  let h='';
+  if(tn.state===2){
+    h='<tr><th>Ku</th><th>Tu</th><th>rate amp</th></tr><tr><td>'+tn.ku.toFixed(3)+'</td><td>'+(tn.tu*1000).toFixed(0)+' ms</td><td>'+(tn.amp*57.3).toFixed(0)+' deg/s</td></tr>'+
+      '<tr><th>param</th><th>now</th><th>proposed</th></tr>';
+    for(const [n,v] of tuneProposal(tn)){const c=pv(n);h+='<tr><td>'+n+'</td><td>'+(c==null?'?':c)+'</td><td>'+(+v.toPrecision(4))+'</td></tr>'}}
+  if($('tres').dataset.h!==h){$('tres').dataset.h=h;$('tres').innerHTML=h}
+  $('tapply').disabled=tn.state!==2;
+  document.querySelectorAll('#t-tu [data-mode]').forEach(b=>b.classList.toggle('on',T&&b.dataset.mode===T.mode))}
+async function tuneApply(){const tn=T&&T.tune;if(!tn||tn.state!==2)return;
+  if(!confirm('Write the proposed rate gains to the drone (live)?'))return;
+  for(const [n,v] of tuneProposal(tn)){const j=await http('/param',{name:n,value:+v.toPrecision(4)});if(!j||!j.ok)return}
+  toast('gains applied');pollParams()}
 
 /* ---------- OTA ---------- */
 async function ota(){const f=$('fw').files[0];if(!f)return toast('pick a .bin first');

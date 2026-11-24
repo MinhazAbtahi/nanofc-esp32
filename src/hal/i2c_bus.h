@@ -34,6 +34,16 @@ public:
         return ok;
     }
 
+    // True if a device ACKs its address (diagnostics / bus scan).
+    bool probe(uint8_t addr) {
+        if (!started_) return false;
+        lock();
+        Wire.beginTransmission(addr);
+        bool ok = (Wire.endTransmission() == 0);
+        unlock();
+        return ok;
+    }
+
     bool writeReg(uint8_t addr, uint8_t reg, uint8_t val) {
         if (!started_) return false;
         lock();

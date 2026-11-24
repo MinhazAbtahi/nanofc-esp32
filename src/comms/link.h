@@ -67,7 +67,8 @@ inline LinkReply handleLinkMessage(uint8_t linkId, char* body, uint32_t nowMs) {
     const bool hasCmd = m.cmd[0] != '\0';
     const bool knownCmd = !hasCmd || !strcasecmp(m.cmd, "arm") || !strcasecmp(m.cmd, "disarm") ||
                           !strcasecmp(m.cmd, "calgyro") || !strcasecmp(m.cmd, "althold") ||
-                          !strcasecmp(m.cmd, "reboot") || !strcasecmp(m.cmd, "armreset");
+                          !strcasecmp(m.cmd, "reboot") || !strcasecmp(m.cmd, "armreset") ||
+                          !strcasecmp(m.cmd, "tune") || !strcasecmp(m.cmd, "tunestop");
     if (!knownCmd) {
         r.ok = false; r.httpStatus = 400; r.error = "unknown cmd";
         return r;
@@ -94,7 +95,13 @@ inline LinkReply handleLinkMessage(uint8_t linkId, char* body, uint32_t nowMs) {
     if (m.hasRoll) g_ctrl.roll = m.roll;
     if (m.hasPitch) g_ctrl.pitch = m.pitch;
     if (m.hasYaw) g_ctrl.yaw = m.yaw;
-    if (m.hasAlthold) g_ctrl.altholdReq = m.althold;
+    if (m.hasAlthold) {
+        Command c{};
+        c.type = CmdType::SetAltHold;
+        c.value = m.althold ? 1.0f : 0.0f;
+        queueCommand(c);   // flight task owns the request flag
+        r.queued = true;
+    }
     if (m.hasControl()) {
         g_ctrl.everReceived = true;
         g_ctrl.lastMs = nowMs;
@@ -115,9 +122,17 @@ inline LinkReply handleLinkMessage(uint8_t linkId, char* body, uint32_t nowMs) {
     }
     if (hasCmd) {
         if (!strcasecmp(m.cmd, "calgyro")) queueCommandSimple(CmdType::CalibGyro);
-        else if (!strcasecmp(m.cmd, "althold")) g_ctrl.altholdReq = !g_ctrl.altholdReq;
+        else if (!strcasecmp(m.cmd, "althold")) queueCommandSimple(CmdType::ToggleAltHold);
         else if (!strcasecmp(m.cmd, "reboot")) queueCommandSimple(CmdType::Reboot);
         else if (!strcasecmp(m.cmd, "armreset")) queueCommandSimple(CmdType::ClearCrash);
+        else if (!strcasecmp(m.cmd, "tunestop")) queueCommandSimple(CmdType::TuneStop);
+        else if (!strcasecmp(m.cmd, "tune")) {
+            Command c{};
+            c.type = CmdType::TuneStart;
+            c.idx = (uint8_t)m.axis;
+            c.value = m.amp;
+            queueCommand(c);
+        }
         r.queued = true;
     }
     return r;

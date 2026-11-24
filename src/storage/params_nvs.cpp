@@ -22,9 +22,13 @@ public:
     bool readStr(const char* key, char* out, size_t cap) override {
         Preferences p;
         if (!p.begin("nanofc", true)) return false;
-        String s = p.getString(key, "");
-        bool ok = s.length() > 0;
-        if (ok) snprintf(out, cap, "%s", s.c_str());
+        // isKey() so a stored empty string (e.g. WIFI_SSID = "") is a real value,
+        // not "missing".
+        bool ok = p.isKey(key);
+        if (ok) {
+            String s = p.getString(key, "");
+            snprintf(out, cap, "%s", s.c_str());
+        }
         p.end();
         return ok;
     }

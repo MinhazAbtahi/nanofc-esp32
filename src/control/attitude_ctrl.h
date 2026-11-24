@@ -25,6 +25,13 @@ public:
     Vec3 step(const Quat& q, const Vec3& angleTarget, float yawRateTarget) const {
         float roll, pitch, yaw;
         quatToEuler(q, roll, pitch, yaw);
+        return stepAngles(roll, pitch, angleTarget, yawRateTarget);
+    }
+
+    // Same law from already-computed roll/pitch [rad]. The flight loop computes
+    // Euler angles once per outer-loop update and shares them (trig is slow on
+    // the FPU-less C3).
+    Vec3 stepAngles(float roll, float pitch, const Vec3& angleTarget, float yawRateTarget) const {
 
         // Clamp the angle targets to the tilt envelope (preserves direction).
         float ar = angleTarget.x, ap = angleTarget.y;
@@ -35,13 +42,21 @@ public:
         }
 
         Vec3 out;
-        out.x = clampf(g_.roll * wrapPi(ar - roll), -maxRates_.x, maxRates_.x);
-        out.y = clampf(g_.pitch * wrapPi(ap - pitch), -maxRates_.y, maxRates_.y);
+        out.x = clampf(g_.roll * wrapOnce(ar - roll), -maxRates_.x, maxRates_.x);
+        out.y = clampf(g_.pitch * wrapOnce(ap - pitch), -maxRates_.y, maxRates_.y);
         out.z = clampf(yawRateTarget, -maxRates_.z, maxRates_.z);
         return out;
     }
 
 private:
+    // Inputs are within ~+-(pi + tilt limit), so one conditional wrap is exact
+    // and avoids the slow fmodf in wrapPi().
+    static float wrapOnce(float a) {
+        if (a > PI_F) a -= 2.0f * PI_F;
+        else if (a < -PI_F) a += 2.0f * PI_F;
+        return a;
+    }
+
     Gains g_{};
     float tiltMax_ = 30.0f * DEG2RAD;
     Vec3 maxRates_{360 * DEG2RAD, 360 * DEG2RAD, 300 * DEG2RAD};

@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <ctype.h>
+#include <string>
 
 namespace fc {
 namespace ws {
@@ -117,6 +118,15 @@ inline size_t encodeHeader(uint8_t opcode, size_t len, uint8_t* hdr) {
     hdr[1] = 127;
     for (int i = 0; i < 8; i++) hdr[2 + i] = (uint8_t)((uint64_t)len >> (8 * (7 - i)));
     return 10;
+}
+
+// Whole server frame (header + payload) in one contiguous buffer, so it can be
+// handed to the socket in a single non-blocking send.
+inline void buildFrame(uint8_t opcode, const char* payload, size_t len, std::string& out) {
+    uint8_t hdr[10];
+    size_t hl = encodeHeader(opcode, len, hdr);
+    out.assign((const char*)hdr, hl);
+    if (len) out.append(payload, len);
 }
 
 // Incremental decoder for client->server frames.

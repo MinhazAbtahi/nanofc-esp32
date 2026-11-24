@@ -8,20 +8,9 @@
 #include <Update.h>
 #include <Preferences.h>
 #include "../app/state.h"
+#include "ota_gate.h"
 
 namespace fc {
-
-inline bool otaGateOk() {
-    if (g_state.armed) return false;
-    for (int i = 0; i < 4; i++) {
-        if (g_state.motors[i] > 0.02f) return false;  // motor test / throttle active
-    }
-    return true;
-}
-
-inline const char* otaGateError() {
-    return g_state.armed ? "armed" : "motors active";
-}
 
 // Upload state machine driven by the WebServer upload callback.
 class OtaSession {

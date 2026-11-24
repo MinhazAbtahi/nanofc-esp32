@@ -27,6 +27,11 @@ public:
             int size = udp_.parsePacket();
             if (size <= 0) break;
             char buf[513];
+            if (size > (int)sizeof(buf) - 1) {   // oversized: reject, never parse a truncated message
+                static const char kTooBig[] = "{\"t\":\"err\",\"error\":\"too large\"}";
+                sendTo(udp_.remoteIP(), udp_.remotePort(), kTooBig, sizeof(kTooBig) - 1);
+                continue;
+            }
             int n = udp_.read((uint8_t*)buf, sizeof(buf) - 1);
             if (n <= 0) continue;
             buf[n] = '\0';

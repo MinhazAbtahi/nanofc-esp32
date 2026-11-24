@@ -46,6 +46,24 @@ constexpr const char* AP_PASS_DEFAULT = "abc12345";
 constexpr unsigned AP_PASS_MIN_LEN = 8;
 
 // ---- Flight loop (override at runtime with LOOP_RATE_HZ before boot).
-constexpr uint32_t LOOP_HZ_DEFAULT = 1000;
+constexpr uint32_t LOOP_HZ_DEFAULT = 500;
+
+// Per-step filter/estimator constants (ACC_WEIGHT, RATE_LPF, PID_*_DLPF, ...)
+// are specified for a loop running at this rate and are rescaled to the real
+// rate, so changing LOOP_RATE_HZ (or a slow loop) does not silently retune.
+constexpr float REF_LOOP_HZ = 1000.0f;
+
+// The FPU-less C3 pays dearly for trig and I2C, so the slow parts of the loop
+// run decimated (loop counts, i.e. fractions of the loop rate):
+constexpr uint32_t ACC_DECIM = 2;    // full 14-byte IMU read every Nth loop, gyro-only otherwise
+constexpr uint32_t ATT_DECIM = 4;    // Euler angles + angle controller every Nth loop
+constexpr uint32_t BARO_POLL_MS = 16;     // BMP280 outputs ~13 samples/s; duplicates are discarded
+constexpr uint32_t STATE_PUBLISH_MS = 10; // float telemetry fields published to g_state
+
+// Task watchdog on the flight task: a hung loop must reboot (and release the
+// motors) well within a second, not after the 5 s core default. 500 ms leaves
+// margin over the worst-case SPI-flash sector erase (up to ~300 ms on common
+// parts), which stalls every task running from flash during OTA uploads.
+constexpr uint32_t FLIGHT_WDT_MS = 500;
 
 }  // namespace config

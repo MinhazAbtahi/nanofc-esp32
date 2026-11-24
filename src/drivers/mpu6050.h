@@ -6,6 +6,7 @@
 #include <Arduino.h>
 #include "../hal/i2c_bus.h"
 #include "../estimation/quaternion.h"
+#include "mpu6050_decode.h"
 
 namespace fc {
 
@@ -46,16 +47,26 @@ public:
     bool read(Data& out) {
         uint8_t b[14];
         if (!bus_->readRegs(addr_, REG_ACCEL_XOUT_H, b, 14)) {
-            failStreak_++;
+            if (failStreak_ < 255) failStreak_++;
             return false;
         }
         failStreak_ = 0;
-        Vec3 rawAcc = s16toVec(b[0], b[1], b[2], b[3], b[4], b[5]) * (1.0f / accLsb());
-        Vec3 rawGyr = s16toVec(b[8], b[9], b[10], b[11], b[12], b[13]) * (1.0f / gyrLsb());
-        int16_t tr = (int16_t)((b[6] << 8) | b[7]);
-        out.tempC = tr / 340.0f + 36.53f;
-        out.accG = mapAxes(rawAcc);
-        out.gyrDps = mapAxes(rawGyr);
+        out.accG = mpudec::decodeVec(b, mpudec::ACC_LSB_PER_G);
+        out.tempC = mpudec::decodeTempC(b + 6);
+        out.gyrDps = mpudec::decodeVec(b + 8, mpudec::GYRO_LSB_PER_DPS);
+        return true;
+    }
+
+    // Gyro-only burst (6 bytes, ~0.2 ms vs ~0.4 ms for the full read). Updates
+    // out.gyrDps only; accel/temp keep their previous values.
+    bool readGyro(Data& out) {
+        uint8_t b[6];
+        if (!bus_->readRegs(addr_, REG_GYRO_XOUT_H, b, 6)) {
+            if (failStreak_ < 255) failStreak_++;
+            return false;
+        }
+        failStreak_ = 0;
+        out.gyrDps = mpudec::decodeVec(b, mpudec::GYRO_LSB_PER_DPS);
         return true;
     }
 
@@ -69,21 +80,7 @@ private:
     static constexpr uint8_t REG_GYRO_CONFIG = 0x1B;
     static constexpr uint8_t REG_ACCEL_CONFIG = 0x1C;
     static constexpr uint8_t REG_ACCEL_XOUT_H = 0x3B;
-
-    float gyrLsb() const { return 65.5f; }  // ±500 dps
-    float accLsb() const { return 8192.0f; }  // ±4 g
-
-    static Vec3 s16toVec(uint8_t xh, uint8_t xl, uint8_t yh, uint8_t yl, uint8_t zh, uint8_t zl) {
-        auto s16 = [](uint8_t h, uint8_t l) {
-            return (float)(int16_t)(((uint16_t)h << 8) | l);
-        };
-        return Vec3{s16(xh, xl), s16(yh, yl), s16(zh, zl)};
-    }
-
-    // chip (X fwd, Y left, Z up) -> body (X fwd, Y right, Z down)
-    static Vec3 mapAxes(const Vec3& c) {
-        return Vec3{c.x, -c.y, -c.z};
-    }
+    static constexpr uint8_t REG_GYRO_XOUT_H = 0x43;
 
     I2cBus* bus_ = nullptr;
     uint8_t addr_ = 0x68;

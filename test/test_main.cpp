@@ -11,13 +11,23 @@ void test_controllers();
 void test_failsafe_arming();
 void test_params();
 void test_link();
+void test_baro();
+void test_comms();
+void test_fastmath();
+void test_drivers_gates();
+void test_landed_recovery();
+void test_descent_tune();
 
 int main() {
     struct { const char* name; void (*fn)(); } suites[] = {
         {"quaternion", test_quaternion}, {"filters", test_filters},
         {"pid", test_pid}, {"mixer", test_mixer}, {"attitude", test_attitude},
         {"controllers", test_controllers}, {"failsafe_arming", test_failsafe_arming},
-        {"params", test_params}, {"link", test_link}};
+        {"params", test_params}, {"link", test_link}, {"baro", test_baro},
+        {"comms", test_comms}, {"fastmath", test_fastmath},
+        {"drivers_gates", test_drivers_gates},
+        {"landed_recovery", test_landed_recovery},
+        {"descent_tune", test_descent_tune}};
     for (auto& s : suites) {
         SUITE(s.name);
         s.fn();

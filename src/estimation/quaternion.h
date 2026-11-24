@@ -67,6 +67,30 @@ inline Quat quatFromRotVec(const Vec3& rv) {
     return quatFromAxisAngle(rv * (1.0f / a), a);
 }
 
+// Same rotation for the per-loop integration step. For |rv| < 0.2 rad (the
+// flight loop turns at most a few hundredths of a rad per step) a 2nd-order
+// series replaces sinf/cosf/sqrtf, which are slow software-float routines on
+// the FPU-less C3. Falls back to the exact form for larger rotations.
+inline Quat quatFromRotVecFast(const Vec3& rv) {
+    float a2 = rv.x * rv.x + rv.y * rv.y + rv.z * rv.z;
+    if (a2 >= 0.04f) return quatFromRotVec(rv);
+    float k = 0.5f - a2 * (1.0f / 48.0f);       // sin(a/2)/a
+    return {1.0f - a2 * 0.125f + a2 * a2 * (1.0f / 384.0f), rv.x * k, rv.y * k, rv.z * k};
+}
+
+// Renormalize a quaternion that is already close to unit length without a
+// sqrt/divide: scale by the first-order inverse norm. Falls back to the exact
+// normalization if it has drifted far (|q|^2 outside 0.9..1.1).
+inline void quatRenormFast(Quat& q) {
+    float s = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+    if (s > 0.9f && s < 1.1f) {
+        float k = 1.5f - 0.5f * s;
+        q.w *= k; q.x *= k; q.y *= k; q.z *= k;
+    } else {
+        q.normalize();
+    }
+}
+
 // Rotate v from body frame into world frame (q is body->world).
 inline Vec3 quatRotate(const Quat& q, const Vec3& v) {
     // v' = q * v * q*  (optimized form)

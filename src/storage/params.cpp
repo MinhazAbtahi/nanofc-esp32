@@ -28,11 +28,13 @@ struct Values {
     float landedAccTh, landedRateTh;
     // Failsafe
     float ctrlLinkMs; uint8_t imuFailN;
+    float fsDescS, fsDescFrac;      // link-loss controlled descent
+    float notchHz, notchQ;          // gyro notch filter
     float tiltFail;
     // Altitude hold [ours]
     uint8_t altHold; float altKp, altKv, altKi, altVzMax, altConfMin;
     // Battery
-    uint8_t battCells; float battLow, battCrit, battDiv, battCal;
+    uint8_t battSense; uint8_t battCells; float battLow, battCrit, battDiv, battCal;
     // Wi-Fi [compat: WIFI_TX_POWER]
     float wifiTxPower; uint8_t wifiMode; char wifiSsid[STR_MAX]; char wifiPass[STR_MAX];
     // Control/misc
@@ -62,10 +64,13 @@ Values makeDefaults() {
     v.landedAccTh = 0.1f; v.landedRateTh = 15;
     // Failsafe
     v.ctrlLinkMs = 1000; v.imuFailN = 50; v.tiltFail = 85;
+    v.fsDescS = 4.0f; v.fsDescFrac = 0.85f;   // [ours] 0 s = disarm immediately on link loss
+    v.notchHz = 0; v.notchQ = 3.0f;           // [ours] 0 Hz = notch off
     // Altitude hold [ours]
     v.altHold = 1; v.altKp = 0.8f; v.altKv = 0.35f; v.altKi = 0.12f;
     v.altVzMax = 1.5f; v.altConfMin = 0.4f;
     // Battery
+    v.battSense = 0;   // GPIO2 is not wired on the stock board: off until the divider is fitted
     v.battCells = 1; v.battLow = 3.4f; v.battCrit = 3.2f;
     v.battDiv = 2.0f; v.battCal = 1.0f;
     // Wi-Fi [compat: WIFI_TX_POWER]
@@ -77,7 +82,7 @@ Values makeDefaults() {
     v.thrIdle = 0.06f;
     v.armThrMax = 0.05f;   // [ours] arming refused above this commanded thrust
     v.iThrMin = 0.15f;     // [ours] rate I-term held at 0 below this thrust
-    v.pwmFreq = 38000; v.pwmRes = 10; v.loopRateHz = 1000;
+    v.pwmFreq = 38000; v.pwmRes = 10; v.loopRateHz = 500;   // measured: the body takes ~1 ms on the C3 (soft-float + I2C), so 1 kHz saturates it
     v.bmpQnh = 101325;
     return v;
 }
@@ -115,6 +120,10 @@ Param s_params[] = {
     F32("LANDED_RATE_TH", landedRateTh, 1.0f, 60.0f, "Landed rate threshold deg/s"),
     F32("CTRL_LINK_MS", ctrlLinkMs, 0.0f, 10000.0f, "Control link loss timeout ms"),
     U8("IMU_FAIL_N", imuFailN, 1, 200, "IMU read failures before disarm"),
+    F32("FS_DESC_S", fsDescS, 0.0f, 20.0f, "Link-loss descent ramp s (0 = disarm at once)"),
+    F32("FS_DESC_FRAC", fsDescFrac, 0.3f, 1.0f, "Descent start thrust vs last pilot thrust"),
+    F32("GYRO_NOTCH_HZ", notchHz, 0.0f, 400.0f, "Gyro notch centre Hz (0 = off)"),
+    F32("GYRO_NOTCH_Q", notchQ, 0.5f, 20.0f, "Gyro notch quality (higher = narrower)"),
     F32("TILT_FAIL", tiltFail, 30.0f, 89.0f, "Crash tilt threshold deg"),
     U8("ALT_HOLD", altHold, 0, 1, "Altitude hold feature enabled"),
     F32("ALT_KP", altKp, 0.0f, 5.0f, "Alt hold AGL->vz gain"),
@@ -122,6 +131,7 @@ Param s_params[] = {
     F32("ALT_KI", altKi, 0.0f, 5.0f, "Alt hold vz integrator gain"),
     F32("ALT_VZ_MAX", altVzMax, 0.1f, 5.0f, "Alt hold max climb rate m/s"),
     F32("ALT_CONF_MIN", altConfMin, 0.0f, 1.0f, "Baro confidence gate"),
+    U8("BATT_SENSE", battSense, 0, 1, "Battery ADC sensing enabled (needs divider on GPIO2)"),
     U8("BATT_CELLS", battCells, 1, 12, "Battery cells in series"),
     F32("BATT_LOW", battLow, 2.5f, 4.5f, "Low voltage per cell"),
     F32("BATT_CRIT", battCrit, 2.5f, 4.5f, "Critical voltage per cell"),
