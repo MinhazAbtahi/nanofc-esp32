@@ -17,6 +17,7 @@ void test_fastmath();
 void test_drivers_gates();
 void test_landed_recovery();
 void test_descent_tune();
+void test_flight_blockers();
 
 int main() {
     struct { const char* name; void (*fn)(); } suites[] = {
@@ -27,7 +28,8 @@ int main() {
         {"comms", test_comms}, {"fastmath", test_fastmath},
         {"drivers_gates", test_drivers_gates},
         {"landed_recovery", test_landed_recovery},
-        {"descent_tune", test_descent_tune}};
+        {"descent_tune", test_descent_tune},
+        {"flight_blockers", test_flight_blockers}};
     for (auto& s : suites) {
         SUITE(s.name);
         s.fn();

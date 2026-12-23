@@ -18,8 +18,11 @@ public:
         float tempC = 0;
     };
 
+    // Safe to call again to recover a chip that reset (blocks ~10 ms).
     bool begin(I2cBus& bus) {
         bus_ = &bus;
+        ok_ = false;
+        check_.reset();
         static const uint8_t kAddrs[2] = {0x68, 0x69};
         for (uint8_t a : kAddrs) {
             uint8_t id = 0;
@@ -38,15 +41,23 @@ public:
         bus_->writeReg(addr_, REG_CONFIG, 0x01);           // hw DLPF 188 Hz
         bus_->writeReg(addr_, REG_GYRO_CONFIG, 0x08);      // ±500 dps
         bus_->writeReg(addr_, REG_ACCEL_CONFIG, 0x08);     // ±4 g
-        return true;
+
+        // Read back: a chip still asleep or at default ranges would answer
+        // normally with zeros or wrongly scaled data.
+        uint8_t pwr = 0, gc = 0, ac = 0;
+        ok_ = bus_->readRegs(addr_, REG_PWR_MGMT_1, &pwr, 1) && (pwr & 0x40) == 0 &&
+              bus_->readRegs(addr_, REG_GYRO_CONFIG, &gc, 1) && (gc & 0x18) == 0x08 &&
+              bus_->readRegs(addr_, REG_ACCEL_CONFIG, &ac, 1) && (ac & 0x18) == 0x08;
+        return ok_;
     }
 
     bool ok() const { return ok_; }
 
-    // Burst read 14 bytes: acc(6) temp(2) gyro(6). Returns false on bus error.
+    // Burst read 14 bytes: acc(6) temp(2) gyro(6). Returns false on bus error
+    // or on data a running sensor cannot produce (all-zero / frozen).
     bool read(Data& out) {
         uint8_t b[14];
-        if (!bus_->readRegs(addr_, REG_ACCEL_XOUT_H, b, 14)) {
+        if (!bus_->readRegs(addr_, REG_ACCEL_XOUT_H, b, 14) || !check_.ok(b)) {
             if (failStreak_ < 255) failStreak_++;
             return false;
         }
@@ -85,6 +96,7 @@ private:
     I2cBus* bus_ = nullptr;
     uint8_t addr_ = 0x68;
     uint8_t failStreak_ = 0;
+    mpudec::FrameCheck check_;
     bool ok_ = false;
 };
 

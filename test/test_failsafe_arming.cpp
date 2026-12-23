@@ -58,6 +58,7 @@ void test_failsafe_arming() {
     ok.failsafeActive = false;
     ok.throttleLow = true;
     ok.outputsOk = true;
+    ok.level = true;
     CHECK(am.requestArm(ok) == Arming::Refusal::None);
     CHECK(am.armed());
     CHECK(Arming::motorTestAllowed(am.armed()) == false);  // motor test blocked when armed
@@ -96,7 +97,7 @@ void test_failsafe_arming() {
     CHECK(am2.requestArm(bad) == Arming::Refusal::OutputFault);
     CHECK(!am2.armed());
     // Every refusal has a human-readable name (shown on dashboard / CLI).
-    for (int r = 0; r <= (int)Arming::Refusal::OutputFault; r++) {
+    for (int r = 0; r <= (int)Arming::Refusal::NotLevel; r++) {
         const char* n = Arming::refusalName((Arming::Refusal)r);
         CHECK(n != nullptr && n[0] != '\0' && strcmp(n, "unknown") != 0);
     }

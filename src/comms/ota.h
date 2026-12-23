@@ -16,6 +16,10 @@ namespace fc {
 class OtaSession {
 public:
     void start() {
+        // Lock arming first, then let the flight task finish any command it is
+        // already processing, then check: no window to arm in between.
+        g_otaBusy = true;
+        delay(10);
         ready_ = otaGateOk();
         written_ = 0;
         if (ready_) {
@@ -36,7 +40,11 @@ public:
         }
         return false;
     }
-    void abort() { if (Update.isRunning()) Update.abort(); }
+    void abort() {
+        if (Update.isRunning()) Update.abort();
+        ready_ = false;
+        g_otaBusy = false;
+    }
     bool ready() const { return ready_; }
     size_t written() const { return written_; }
 

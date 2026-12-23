@@ -239,7 +239,7 @@ body.flying{overflow:hidden}
     <label>Haptic feedback <input type="checkbox" data-k="haptic"></label>
     <label>Gamepad (RT throttle, sticks, B = disarm) <input type="checkbox" data-k="gamepad"></label>
     <p class="dim">Releasing the right stick re-centres it; the throttle stays where you leave it.
-      If this page is hidden or the link drops for 1 s, the drone levels off and descends for a few seconds (FS_DESC_S), then disarms.</p>
+      If this page is hidden or the link drops for 1 s, the drone levels off and descends for a few seconds (FS_DESC_S), then disarms. If the link returns first with the throttle still up, you get control back.</p>
     <button onclick="$('flyCfg').classList.remove('on')">Close</button>
   </div>
 </div>
@@ -353,7 +353,7 @@ function ctl(){
   const rx=gp?gp.roll:sR.x,ry=gp?gp.pitch:sR.y,yx=gp?gp.yaw:sL.x,t=gp?gp.thr:(sL.y+1)/2;
   const m=(T&&T.mode)||'STAB',thrust=Math.max(0,Math.min(1,t))*(+S.thrMax||1);
   let roll,pitch,yaw;
-  if(m==='RAW'){const k=+S.rawScale||0.3;roll=expo(rx)*k;pitch=expo(ry)*k;yaw=expo(yx)*k}
+  if(m==='RAW'){const k=+S.rawScale||0.3;roll=expo(rx)*k;pitch=-expo(ry)*k;yaw=expo(yx)*k}
   else if(m==='ACRO'){roll=expo(rx)*S.maxRate;pitch=-expo(ry)*S.maxRate;yaw=expo(yx)*S.maxYaw}
   else{roll=expo(rx)*S.maxAng;pitch=-expo(ry)*S.maxAng;yaw=expo(yx)*S.maxYaw}  // stick up = nose down
   const r3=v=>Math.round(v*1000)/1000;
@@ -367,7 +367,8 @@ setInterval(async()=>{
   if(flyOn&&!document.hidden)c=ctl();
   else if(tuneOn()&&!document.hidden){c={thrust:+$('tthr').value,roll:0,pitch:0,yaw:0};$('tthv').textContent=c.thrust.toFixed(2)}
   else if($('ven').checked&&!document.hidden){c={thrust:+$('thr').value,roll:+$('rol').value,pitch:+$('pit').value,yaw:+$('yv').value};
-    $('tvt').textContent=c.thrust.toFixed(2);$('tvr').textContent=c.roll;$('tvp').textContent=c.pitch;$('tvy').textContent=c.yaw}
+    if(T&&T.mode==='RAW'){const k=+S.rawScale||0.3;c.roll*=k/30;c.pitch*=k/30;c.yaw*=k/120}   // RAW wants torque -1..1, not degrees
+    $('tvt').textContent=c.thrust.toFixed(2);$('tvr').textContent=+c.roll.toFixed(2);$('tvp').textContent=+c.pitch.toFixed(2);$('tvy').textContent=+c.yaw.toFixed(2)}
   if(!c)return;
   if(flyOn){$('fThr').textContent='thr '+Math.round(c.thrust*100)+'%';$('armBtn').disabled=c.thrust>0.04||!!(T&&T.armed)}
   if(wsSend(c))return;
@@ -450,7 +451,7 @@ async function ota(){const f=$('fw').files[0];if(!f)return toast('pick a .bin fi
   if(T&&T.armed)return toast('disarm before OTA');$('otast').textContent='uploading…';
   const fd=new FormData();fd.append('firmware',f,f.name);
   try{const r=await fetch('/update',{method:'POST',body:fd});const j=await r.json().catch(()=>({}));
-    $('otast').textContent=r.ok?'done, rebooting':'rejected: '+(j.error||r.status)}catch(e){$('otast').textContent='upload failed'}}
+    $('otast').textContent=r.ok?'done, rebooting':'rejected: '+(j.error||r.status)}catch(e){$('otast').textContent='upload failed (connection lost, or refused while armed)'}}
 
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&T&&T.armed)buzz(500)});
 wsConnect();pollParams();connChips();setInterval(connChips,1000);

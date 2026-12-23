@@ -24,7 +24,7 @@ struct Values {
     float maxRateR, maxRateP, maxRateY;
     float tiltMax;
     // Estimator [compat: 0.003 / 0.0002 / 0.2 / 0.001]
-    float accWeight, levelWeight, rateLpf, gyroBiasLpf;
+    float accWeight, accWeightFly, levelWeight, rateLpf, gyroBiasLpf;
     float landedAccTh, landedRateTh;
     // Failsafe
     float ctrlLinkMs; uint8_t imuFailN;
@@ -59,7 +59,7 @@ Values makeDefaults() {
     v.maxRateR = 360; v.maxRateP = 360; v.maxRateY = 300;
     v.tiltMax = 30;
     // Estimator [compat: 0.003 / 0.0002 / 0.2 / 0.001]
-    v.accWeight = 0.003f; v.levelWeight = 0.0002f;
+    v.accWeight = 0.003f; v.accWeightFly = 0.0002f; v.levelWeight = 0.0002f;
     v.rateLpf = 0.2f; v.gyroBiasLpf = 0.001f;
     v.landedAccTh = 0.1f; v.landedRateTh = 15;
     // Failsafe
@@ -112,7 +112,8 @@ Param s_params[] = {
     F32("MAX_RATE_P", maxRateP, 30.0f, 2000.0f, "Max pitch rate deg/s"),
     F32("MAX_RATE_Y", maxRateY, 30.0f, 2000.0f, "Max yaw rate deg/s"),
     F32("TILT_MAX", tiltMax, 5.0f, 85.0f, "STAB tilt target limit deg"),
-    F32("ACC_WEIGHT", accWeight, 0.0f, 0.1f, "Accel correction weight"),
+    F32("ACC_WEIGHT", accWeight, 0.0f, 0.1f, "Accel correction weight (disarmed)"),
+    F32("ACC_WEIGHT_FLY", accWeightFly, 0.0f, 0.1f, "Accel correction weight (armed); high values make held tilt run away"),
     F32("LEVEL_WEIGHT", levelWeight, 0.0f, 0.1f, "Level pull weight (landed)"),
     F32("RATE_LPF", rateLpf, 0.01f, 1.0f, "Rates low-pass alpha"),
     F32("GYRO_BIAS_LPF", gyroBiasLpf, 0.00001f, 0.1f, "Gyro bias filter alpha (landed)"),

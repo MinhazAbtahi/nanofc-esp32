@@ -48,14 +48,17 @@ edit `AXIS_MAP_SRC` / `AXIS_MAP_SIGN` in `src/app/config.h`.
 Gyro-integrated attitude quaternion with accel correction:
 
 - Integrate quaternion with **filtered** body rates each loop.
-- Accel correction weight `ACC_WEIGHT` = 0.003 per step, applied only when
+- Accel correction weight `ACC_WEIGHT` = 0.003 per step while disarmed,
+  `ACC_WEIGHT_FLY` = 0.0002 [ours] while armed (under thrust the accelerometer
+  reads "level" at any tilt, so a strong weight makes a held bank run away),
+  applied only when
   |acc| ∈ [0.6, 1.6] g, as a small body-frame rotation toward the measured
   gravity direction.
 - Level correction weight `LEVEL_WEIGHT` = 0.0002 per step, applied **only when
-  landed**, pulling roll/pitch toward 0 (yaw untouched).
+  landed and disarmed**, pulling roll/pitch toward 0 (yaw untouched).
 - Rates low-pass `RATE_LPF` = 0.2 (per-sample α at loop rate).
 - Gyro bias low-pass `GYRO_BIAS_LPF` = 0.001 toward raw gyro, updated **only
-  when landed**; bias applied before integration.
+  when landed and disarmed**; bias applied before integration.
 - Landed detection [ours]: |acc−1g| < `LANDED_ACC_TH` (0.1 g) AND
   |filtered rates| < `LANDED_RATE_TH` (15 deg/s) sustained 1.0 s → landed;
   exit when acc deviates > 0.2 g or rates > 30 deg/s sustained 0.2 s.
@@ -114,7 +117,7 @@ confidence ≥ 0.4, AGL ≥ 0.5 m, tilt ≤ 25°, |vz| ≤ 1 m/s, target clamped
 ## 6. Arming, failsafe, safety
 
 - Arming: CLI/web command (or `/control {"arm":true}`). Allowed only when
-  landed, IMU OK, gyro calibrated, no failsafe flags, not already armed,
+  landed, upright within ~30° [ours], no firmware upload running, IMU OK, gyro calibrated, no failsafe flags, not already armed,
   and commanded thrust ≤ `ARM_THR_MAX` (default 0.05) [ours]. A `/control`
   packet carrying both `arm` and `thrust` is judged on its own thrust. The
   reason for the last refusal is reported as `state.armRefusal`.
@@ -127,9 +130,14 @@ confidence ≥ 0.4, AGL ≥ 0.5 m, tilt ≤ 25°, |vz| ≤ 1 m/s, target clamped
   auto-cancels after 2 s or on any cmd).
 - Failsafe [compat behaviour, ours thresholds]:
   - **Link loss**: no `/control` update for `CTRL_LINK_TIMEOUT` ms (default
-    1000) while armed → disarm. Telemetry polling does NOT count as control.
-  - **IMU error**: N consecutive read failures (`IMU_FAIL_LIMIT` = 50 loops)
-    → disarm.
+    1000) while armed → controlled descent if thrust ≥ `I_THR_MIN`, else
+    disarm. The descent starts at `FS_DESC_FRAC` × the last thrust, capped at
+    the hover thrust learned in flight, and ramps to idle over `FS_DESC_S`, then
+    disarms. If the link is steady again for 0.3 s with the throttle up (not in
+    RAW), the pilot gets control back. Telemetry polling does NOT count as control.
+  - **IMU error**: N consecutive read failures (`IMU_FAIL_N` = 50 loops)
+    or 100 ms without a good sample → disarm. All-zero or frozen data counts as
+    a failure. While disarmed a failed IMU is re-initialised once a second.
   - **Battery**: cell voltage < `BATT_LOW` (3.4 V) → warn (LED pattern);
     < `BATT_CRIT` (3.2 V) → disarm.
   - **Tilt**: |tilt| > `TILT_FAIL` (85°) sustained 0.3 s while flying → disarm
@@ -148,7 +156,7 @@ All responses JSON unless noted. CORS `*` enabled.
 | `/param` | POST | `{"name":"PID_RP_P","value":0.06}` (clamped, persisted) |
 | `/cmd` | POST | `{"cmd":"arm"|"disarm"|"reboot"|"calgyro"|"althold"}` |
 | `/control` | POST | flight control input, see below |
-| `/update` | POST | OTA firmware upload (rejected while motors active) |
+| `/update` | POST | OTA firmware upload (while armed or motors active: HTTP 409 and the connection is closed at once) |
 
 ### `/control` body (partial updates allowed)
 
@@ -190,7 +198,9 @@ handler (`src/comms/link.h`), so the rules are identical everywhere:
   is always disarmed by the link-loss failsafe before anyone can take over).
 - **Disarm is never locked**: any connected device can always stop the motors.
 - Only control fields refresh the link-loss timer; pings do not.
-- Mode changes go through the flight task (rate loop reset on change).
+- Mode changes go through the flight task (rate loop reset on change). When the
+  stick units change, sticks read as zero for 300 ms; in RAW, values beyond ±1
+  are treated as zero (they were meant as degrees).
 - Limits: WebSocket frames ≤ 512 bytes, unfragmented; 3 WebSocket clients.
   One UDP peer at a time: while it is active (sent within 2 s), datagrams
   from any other address may disarm but cannot steer or take the telemetry.
@@ -253,7 +263,10 @@ the names here. Full table: run `params` over CLI or `GET /params`.
   the angle controller run every `ATT_DECIM` loops (trig is software-float on
   the FPU-less C3). The task is subscribed to the task watchdog with a
   `FLIGHT_WDT_MS` (500 ms) timeout.
-- `comms_task` (priority 2): Wi-Fi, HTTP, CLI, MAVLink, param persistence
+- `web_task` (priority 1): HTTP only. The web server blocks while a client is
+  slow, so it is kept apart from the sticks; shared state is accessed under
+  `CommsGuard` (`src/comms/comms_lock.h`).
+- `comms_task` (priority 2): Wi-Fi, WebSocket, UDP, CLI, MAVLink, param persistence
   (dirty values flushed every 2 s, only while disarmed), battery ADC, LED
   patterns. WebSocket sends are non-blocking (a stalled client is skipped, then
   dropped after 2 s; it can never hold up `/control` handling). Never blocks the flight task;

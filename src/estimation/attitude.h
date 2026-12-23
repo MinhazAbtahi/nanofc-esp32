@@ -10,7 +10,11 @@ namespace fc {
 class AttitudeEstimator {
 public:
     struct Weights {
-        float accWeight = 0.003f;    // per-step accel correction
+        float accWeight = 0.003f;    // per-step accel correction, disarmed
+        // Same, while armed. Under thrust the accelerometer mostly measures the
+        // thrust axis, i.e. it reads "level" at any tilt until drag builds up,
+        // so a strong correction makes a held bank angle run away.
+        float accWeightFly = 0.0002f;
         float levelWeight = 0.0002f; // per-step level pull while landed
         float rateAlpha = 0.2f;      // rates low-pass
         float biasAlpha = 0.001f;    // gyro bias low-pass while landed
@@ -32,7 +36,9 @@ public:
 
     // gyroBody: raw gyro [rad/s, body frame]; accBody: acceleration [g].
     // landed: current landed state (controls level/bias updates).
-    void step(const Vec3& gyroBody, const Vec3& accBody, float dt, bool landed) {
+    // armed: motors may be running. Selects the in-flight accel weight and
+    // blocks level pull / bias learning (`landed` also reads true in a hover).
+    void step(const Vec3& gyroBody, const Vec3& accBody, float dt, bool landed, bool armed = false) {
         // Bias-compensated, low-passed rates.
         Vec3 g = gyroBody - bias_;
         ratesLp_.x += rateLpA_ * (g.x - ratesLp_.x);
@@ -54,7 +60,7 @@ public:
             Vec3 pred = quatRotateInv(q_, Vec3{0, 0, 1});  // gravity dir in body (NED)
             Vec3 meas = accBody * (-inv);                  // proper accel up -> gravity down
             Vec3 c = meas.cross(pred);
-            float h = 0.5f * w_.accWeight;
+            float h = 0.5f * (armed ? w_.accWeightFly : w_.accWeight);
             q_ = q_ * Quat{1.0f, c.x * h, c.y * h, c.z * h};
             quatRenormFast(q_);
         }
@@ -62,7 +68,7 @@ public:
         // Level correction while landed: pull roll/pitch to 0, keep yaw.
         // Small-angle (the craft sits near level when landed): roll ~ 2(wx+yz),
         // pitch ~ 2(wy-zx), no trig.
-        if (landed) {
+        if (landed && !armed) {
             float roll = 2.0f * (q_.w * q_.x + q_.y * q_.z);
             float pitch = 2.0f * (q_.w * q_.y - q_.z * q_.x);
             float h = -0.5f * w_.levelWeight;

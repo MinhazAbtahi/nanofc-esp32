@@ -22,6 +22,7 @@ public:
     struct Params {
         uint32_t linkTimeoutMs = 1000;  // no /control update while armed
         uint8_t imuFailLimit = 50;      // consecutive failed IMU reads
+        uint32_t imuTimeoutMs = 100;    // no good IMU sample for this long (reads may time out slowly)
         float battLowV = 3.4f;          // per cell
         float battCritV = 3.2f;         // per cell
         float tiltFailRad = 85.0f * DEG2RAD;
@@ -33,6 +34,7 @@ public:
         bool flying = false;        // armed and not landed
         uint32_t controlAgeMs = 0;  // since last /control update
         uint8_t imuFailStreak = 0;
+        uint32_t imuAgeMs = 0;      // since the last good IMU sample
         float cellVoltage = 4.0f;
         float tilt = 0;             // rad
     };
@@ -47,7 +49,7 @@ public:
 
         if (in.armed && in.controlAgeMs > p_.linkTimeoutMs) f |= LINK;
 
-        if (in.imuFailStreak >= p_.imuFailLimit) f |= IMU;
+        if (in.imuFailStreak >= p_.imuFailLimit || in.imuAgeMs > p_.imuTimeoutMs) f |= IMU;
 
         if (in.cellVoltage > 0.1f && in.cellVoltage < p_.battCritV) f |= BATT_CRIT;
         else if (in.cellVoltage > 0.1f && in.cellVoltage < p_.battLowV) f |= BATT_LOW;

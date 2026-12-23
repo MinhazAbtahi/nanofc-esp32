@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <string.h>
 #include "../estimation/quaternion.h"
 
 namespace fc {
@@ -23,6 +24,31 @@ inline Vec3 decodeVec(const uint8_t* b, float lsb) {
 }
 
 inline float decodeTempC(const uint8_t* b) { return s16(b) / 340.0f + 36.53f; }
+
+// Plausibility check on full 14-byte frames. An MPU that lost power and came
+// back sleeps with its registers at zero, and one put to sleep repeats its last
+// sample; both still ACK, so the bus alone reports success.
+class FrameCheck {
+public:
+    static constexpr uint8_t FROZEN_LIMIT = 5;   // identical frames in a row (noise makes even 2 unlikely)
+
+    void reset() { have_ = false; same_ = 0; }
+
+    bool ok(const uint8_t b[14]) {
+        bool accZero = true;
+        for (int i = 0; i < 6; i++) accZero = accZero && b[i] == 0;
+        if (have_ && memcmp(b, last_, 14) == 0) { if (same_ < 255) same_++; }
+        else same_ = 0;
+        memcpy(last_, b, 14);
+        have_ = true;
+        return !accZero && same_ < FROZEN_LIMIT;
+    }
+
+private:
+    uint8_t last_[14] = {0};
+    uint8_t same_ = 0;
+    bool have_ = false;
+};
 
 }  // namespace mpudec
 }  // namespace fc

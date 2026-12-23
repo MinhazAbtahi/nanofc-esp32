@@ -24,12 +24,12 @@ tools/        telemetry logger, plotter
 
 - **Modes**: RAW (direct torque) / ACRO (rate) / STAB (angle, 30° tilt limit) /
   AUTO (external control via `/control`) — same semantics as the stock firmware.
-- **Estimator**: gyro-integrated quaternion, accel correction 0.003, level
-  correction 0.0002 while landed, rates LPF 0.2, gyro-bias LPF 0.001 — stock
+- **Estimator**: gyro-integrated quaternion, accel correction 0.003
+  (0.0002 while armed), level correction 0.0002 while landed, rates LPF 0.2, gyro-bias LPF 0.001 — stock
   defaults, all runtime-tunable.
 - **Scheduling** (the main improvement over a free-running loop):
   timer-driven 500 Hz flight task (IMU → estimate → control → PWM only) +
-  low-priority comms task; loop rate and jitter reported in telemetry.
+  low-priority comms and HTTP tasks; loop rate and jitter reported in telemetry.
 - **Web**: dashboard at `http://nanofc-esp32.local/` (or `192.168.4.1` in AP mode)
   with live telemetry, live PID tuning (no reboot), OTA upload, and a
   full-screen **touch controller** for phones (dual virtual sticks, hold-to-arm,
@@ -41,8 +41,9 @@ tools/        telemetry logger, plotter
   /control /update` — OTA refuses uploads while armed or motors active.
 - **Link-loss descent**: if the link drops while flying (thrust above the
   ground-idle floor, IMU healthy) the craft levels off and ramps thrust down
-  over `FS_DESC_S` seconds (default 4, `FS_DESC_FRAC` start fraction), then
-  disarms; `FS_DESC_S=0` restores disarm-at-once. IMU fault, critical battery
+  over `FS_DESC_S` seconds (default 4, `FS_DESC_FRAC` start fraction, never
+  above the hover thrust learned in flight), then disarms; control returns to
+  the pilot if the link recovers first with the throttle up; `FS_DESC_S=0` restores disarm-at-once. IMU fault, critical battery
   and crash still cut the motors immediately. Open loop (no baro on this board).
 - **Rate auto-tune**: dashboard *Tune* tab or CLI `tune <axis> [amp]`. A relay
   test runs on the flight task at loop rate, aborts on 35° tilt / link loss /
@@ -52,7 +53,7 @@ tools/        telemetry logger, plotter
 - **Safety**: link-loss / IMU / low-battery / sustained-tilt failsafes,
   motor-test-only-while-disarmed, arming preconditions (incl. throttle-low)
   with crash latch, rate I-term held at zero until real thrust.
-- **Robustness**: flight task is registered with the ESP32 task watchdog (5 s),
+- **Robustness**: flight task is registered with the ESP32 task watchdog (500 ms),
   so a hung loop panics and reboots instead of freezing with motors energized;
   panics, brownouts and WDT events all just reset the chip — see
   "What happens if the firmware fails" below.
@@ -77,7 +78,7 @@ firmware and runs the host tests on every push.
 ## Host tests (no hardware needed)
 
 ```bash
-bash tools/run_tests.sh           # 310 checks across 9 suites
+bash tools/run_tests.sh           # 1655 checks across 16 suites
 ```
 
 ## What happens if the firmware fails
@@ -88,7 +89,7 @@ every other flight controller.
 
 | Failure | What happens | Recovery |
 | --- | --- | --- |
-| Flight loop hangs (I2C lock-up, deadlock) | Task watchdog (5 s) fires, panic, chip resets | Reboots into normal firmware; Wi-Fi AP comes back |
+| Flight loop hangs (I2C lock-up, deadlock) | Task watchdog (500 ms) fires, panic, chip resets | Reboots into normal firmware; Wi-Fi AP comes back |
 | Software crash (bad pointer, stack overflow) | Panic handler prints backtrace (decodable via `monitor_filters = esp32_exception_decoder`) and reboots | Same |
 | Battery sags below brownout threshold | Hardware brownout detector resets the chip | Same |
 | Bad `/update` upload (truncated/corrupt) | `Update.end()` verifies the image and rejects it; nothing is activated | Old firmware keeps running |

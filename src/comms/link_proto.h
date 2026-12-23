@@ -17,6 +17,7 @@
 #include <strings.h>
 #include "json.h"
 #include "../app/flight_mode.h"
+#include "../app/util.h"
 #include "../estimation/quaternion.h"
 
 namespace fc {
@@ -89,7 +90,7 @@ public:
 
     bool claim(uint8_t id, uint32_t nowMs) {
         if (id == NONE) return false;
-        if (holder_ == NONE || holder_ == id || nowMs - lastMs_ > timeoutMs_) {
+        if (holder_ == NONE || holder_ == id || ageMs(nowMs, lastMs_) > timeoutMs_) {
             holder_ = id;
             lastMs_ = nowMs;
             return true;
@@ -98,7 +99,7 @@ public:
     }
     void release(uint8_t id) { if (holder_ == id) holder_ = NONE; }
     uint8_t holder(uint32_t nowMs) const {
-        return (holder_ != NONE && nowMs - lastMs_ <= timeoutMs_) ? holder_ : NONE;
+        return (holder_ != NONE && ageMs(nowMs, lastMs_) <= timeoutMs_) ? holder_ : NONE;
     }
 
 private:

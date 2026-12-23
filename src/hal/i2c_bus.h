@@ -14,7 +14,9 @@ public:
     bool begin(int sda, int scl, uint32_t hz) {
         if (started_) return true;
         started_ = Wire.begin(sda, scl, hz);
-        Wire.setTimeOut(50);  // ms
+        // Longest legitimate transfer is ~0.5 ms. Keep this short: it is how long
+        // the flight loop freezes per read on a stuck bus.
+        Wire.setTimeOut(10);  // ms
         mutex_ = xSemaphoreCreateMutex();
         return started_;
     }

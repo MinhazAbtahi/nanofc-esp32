@@ -18,7 +18,8 @@ public:
         Crash,
         OtaPending,
         ThrottleHigh,
-        OutputFault
+        OutputFault,
+        NotLevel
     };
 
     static const char* refusalName(Refusal r) {
@@ -30,9 +31,10 @@ public:
             case Refusal::NotCalibrated: return "gyro not calibrated";
             case Refusal::Failsafe: return "failsafe active";
             case Refusal::Crash: return "crash latched (armreset)";
-            case Refusal::OtaPending: return "unconfirmed ota image";
+            case Refusal::OtaPending: return "ota update active or unconfirmed";
             case Refusal::ThrottleHigh: return "throttle not low";
             case Refusal::OutputFault: return "motor outputs not ready";
+            case Refusal::NotLevel: return "not level";
         }
         return "unknown";
     }
@@ -49,7 +51,18 @@ public:
         bool throttleLow = false;
         // Motor PWM channels attached. Defaults to false for the same reason.
         bool outputsOk = false;
+        // Upright and roughly level (see uprightLevel). `landed` alone is also
+        // true for a craft lying still on its side or back.
+        bool level = false;
     };
+
+    // Level check on both the measured gravity vector (body frame, g; rest =
+    // {0,0,-1}) and the estimated tilt [rad], within ~30 deg.
+    static bool uprightLevel(float ax, float ay, float az, float estTilt) {
+        const float cosMax = 0.866f;
+        float a2 = ax * ax + ay * ay + az * az;
+        return az < 0 && a2 > 0.25f && az * az >= cosMax * cosMax * a2 && estTilt <= 0.5236f;
+    }
 
     Refusal requestArm(const Preconditions& c) {
         if (armed_) return Refusal::AlreadyArmed;
@@ -57,6 +70,7 @@ public:
         if (c.otaPending) return Refusal::OtaPending;
         if (!c.landed) return Refusal::NotLanded;
         if (!c.imuOk) return Refusal::ImuFault;
+        if (!c.level) return Refusal::NotLevel;
         if (!c.calibrated) return Refusal::NotCalibrated;
         if (c.failsafeActive) return Refusal::Failsafe;
         if (!c.throttleLow) return Refusal::ThrottleHigh;

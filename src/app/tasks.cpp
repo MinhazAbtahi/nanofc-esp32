@@ -1,5 +1,5 @@
-// Scheduling core: flight task (fixed loop via esp_timer + task notification)
-// and comms task (Wi-Fi/HTTP/CLI/MAVLink). SPEC §10.
+// Scheduling core: flight task (fixed loop via esp_timer + task notification),
+// comms task (Wi-Fi/WebSocket/UDP/CLI/MAVLink) and web task (HTTP). SPEC §10.
 #include <Arduino.h>
 #include "tasks.h"
 #include "config.h"
@@ -19,9 +19,11 @@
 #include "../control/descent.h"
 #include "../control/autotune.h"
 #include "../control/arming.h"
+#include "../control/stick_gate.h"
 #include "../control/mixer.h"
 #include "../storage/params.h"
 #include "../storage/calibration.h"
+#include "../comms/comms_lock.h"
 #include "../comms/web_server.h"
 #include "../comms/ota.h"
 #include "../comms/cli.h"
@@ -41,6 +43,7 @@ namespace fc {
 FlightState g_state;
 ControlInput g_ctrl;
 QueueHandle_t g_cmdQueue = nullptr;
+volatile bool g_otaBusy = false;
 
 // ---- Flight-task-owned modules ----
 static I2cBus i2c;
@@ -58,6 +61,8 @@ static FailsafeMonitor failsafe;
 static Arming arming;
 static BaroAltitude baro;
 static AutoDescent descent;       // link-loss controlled descent
+static HoverEstimator hoverEst;   // hover thrust learned in flight, caps the descent
+static StickGate stickGate;       // drops stick values sent for the previous mode
 static RelayTuner tuner;          // relay auto-tuner (runs in the flight loop)
 static NotchFilter notch[3];      // gyro notch, one biquad per axis
 static bool s_notchOn = false;
@@ -82,6 +87,9 @@ static esp_timer_handle_t s_loopTimer = nullptr;
 static Vec3 s_accBiasG;            // from CAL_ACC_*
 static Vec3 s_acc;                 // last full accel sample (bias-corrected), held between full reads
 static bool s_imuPresent = false;  // detected at boot (g_state.imuOk reports live health)
+static Vec3 s_gyr;                 // last good gyro sample [rad/s]
+static uint32_t s_imuGoodMs = 0;   // time of the last good IMU sample
+static float s_thrustCmd = 0;      // collective applied in the previous loop, before the idle floor (0 = disarmed)
 static bool s_calibrating = false;
 static float s_calSum[3] = {0, 0, 0};
 static int s_calN = 0;
@@ -137,6 +145,7 @@ static void applyControlParams() {
 
     AttitudeEstimator::Weights w;
     w.accWeight = A(p.f32("ACC_WEIGHT"));
+    w.accWeightFly = A(p.f32("ACC_WEIGHT_FLY"));
     w.levelWeight = A(p.f32("LEVEL_WEIGHT"));
     w.rateAlpha = A(p.f32("RATE_LPF"));
     w.biasAlpha = A(p.f32("GYRO_BIAS_LPF"));
@@ -231,7 +240,9 @@ static void processCommands(uint32_t nowMs) {
                 pc.failsafeActive = FailsafeMonitor::disarmFlags(fs) &&
                                     (fs & FailsafeMonitor::TILT) == 0;  // tilt handled via crash latch
                 pc.crashFlag = arming.crashLatched();
-                pc.otaPending = g_state.otaPending;
+                pc.otaPending = g_state.otaPending || g_otaBusy;
+                pc.level = Arming::uprightLevel(s_acc.x, s_acc.y, s_acc.z,
+                                                fmaxf(fabsf(s_roll), fabsf(s_pitch)));
                 pc.outputsOk = g_state.outputsOk;
                 // Thrust is read when the command is processed. /control commits
                 // its thrust before queueing arm (web_server.h), so a combined
@@ -244,7 +255,7 @@ static void processCommands(uint32_t nowMs) {
                     altCtrl.reset();
                     Serial.println("arm ok");
                 } else if (r == Arming::Refusal::OtaPending) {
-                    Serial.printf("arm refused: unconfirmed OTA image (armed locked for %u s)\n",
+                    Serial.printf("arm refused: OTA upload active or image unconfirmed (locked for %u s after boot)\n",
                                   (unsigned)(OtaSession::OTA_CONFIRM_MS / 1000));
                 } else {
                     Serial.printf("arm refused: %s\n", Arming::refusalName(r));
@@ -259,6 +270,7 @@ static void processCommands(uint32_t nowMs) {
             case CmdType::SetMode:
                 if (g_state.mode != c.mode) {
                     rateCtrl.reset();
+                    stickGate.onModeChange(g_state.mode, c.mode, nowMs);
                     if (c.mode != FlightMode::Stab) {
                         g_state.altholdReq = false;
                         altCtrl.reset();
@@ -267,7 +279,7 @@ static void processCommands(uint32_t nowMs) {
                 }
                 break;
             case CmdType::MotorTest:
-                if (!arming.armed() && !s_calibrating) {
+                if (!arming.armed() && !s_calibrating && !g_otaBusy) {
                     s_motTestIdx = c.idx % 4;
                     s_motTestVal = clampf(c.value, 0.0f, 1.0f);
                     s_motTestEndMs = nowMs + 2000;
@@ -328,7 +340,7 @@ static void processCommands(uint32_t nowMs) {
 
 static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
     static uint32_t lastUs = 0;
-    static uint32_t lastBaroMs = 0, lastPubMs = 0, lastRateChkMs = 0;
+    static uint32_t lastBaroMs = 0, lastPubMs = 0, lastRateChkMs = 0, lastImuInitMs = 0;
     static uint32_t loopCount = 0;
     static bool havePrev = false;
 
@@ -368,17 +380,29 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
 
     // ---- Estimator ----
     // Gyro every loop; the 14-byte accel+gyro burst only every ACC_DECIM-th
-    // loop (accel is a slow correction signal; the last sample is held).
-    Vec3 gyrRad;
+    // loop (accel is a slow correction signal; the last sample is held). After a
+    // bad read only full frames count, since only those can be validated.
+    // Dropouts of a few loops reuse the last rate; beyond that assume no
+    // rotation (raw = bias) until the failsafe acts.
+    Vec3 gyrRad = est.bias();
     bool imuOk = false;
     if (s_imuPresent) {
         Mpu6050::Data imu;
-        bool full = (loopCount % config::ACC_DECIM) == 0;
+        bool full = (loopCount % config::ACC_DECIM) == 0 || mpu.failStreak() > 0;
         if (full ? mpu.read(imu) : mpu.readGyro(imu)) {
             imuOk = true;
             if (full) s_acc = imu.accG + s_accBiasG;
-            gyrRad = imu.gyrDps * DEG2RAD;
+            s_gyr = gyrRad = imu.gyrDps * DEG2RAD;
+            s_imuGoodMs = nowMs;
+        } else if (mpu.failStreak() <= 5) {
+            gyrRad = s_gyr;
         }
+    }
+    // Missing or misbehaving IMU: re-initialise it, on the ground only.
+    if (!arming.armed() && !s_calibrating && (!s_imuPresent || mpu.failStreak() >= 3) &&
+        nowMs - lastImuInitMs >= 1000) {
+        lastImuInitMs = nowMs;
+        if (mpu.begin(i2c)) s_imuPresent = true;
     }
     g_state.imuOk = s_imuPresent && mpu.failStreak() < 3;   // live health, not a boot snapshot
     const uint32_t tB = nowUsRaw();
@@ -389,15 +413,15 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
         gyrEst.y = notch[1].step(gyrRad.y);
         gyrEst.z = notch[2].step(gyrRad.z);
     }
-    est.step(gyrEst, acc, dt, g_state.landed);
+    est.step(gyrEst, acc, dt, g_state.landed, arming.armed());
     g_state.landed = landedDet.step(acc, est.rates(), dt);
 
     // ---- Gyro calibration capture ----
     if (s_calibrating) {
-        if (!g_state.landed || arming.armed()) {
+        if (!g_state.landed || arming.armed() || !g_state.imuOk) {
             s_calibrating = false;
-            Serial.println("cal: aborted (moved or armed)");
-        } else {
+            Serial.println("cal: aborted (moved, armed or imu fault)");
+        } else if (imuOk) {
             s_calSum[0] += gyrRad.x; s_calSum[1] += gyrRad.y; s_calSum[2] += gyrRad.z;
             s_calN++;
             if (nowMs - s_calStartMs >= 2000 && s_calN > 0 &&
@@ -422,12 +446,14 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
     // ---- Outer loop: Euler angles + attitude controller, every ATT_DECIM loops ----
     // During a link-loss descent the sticks are ignored: level, no yaw.
     FlightMode mode = descent.active() ? FlightMode::Stab : g_state.mode;
+    const Vec3 stick = descent.active()
+        ? Vec3{}
+        : stickGate.filter(mode, Vec3{g_ctrl.roll, g_ctrl.pitch, g_ctrl.yaw}, nowMs);
     if (loopCount % config::ATT_DECIM == 0) {
         est.euler(s_roll, s_pitch, s_yaw);
         if (mode == FlightMode::Stab || mode == FlightMode::Auto) {
-            const bool sticks = !descent.active();
-            Vec3 angT{sticks ? g_ctrl.roll * DEG2RAD : 0.0f, sticks ? g_ctrl.pitch * DEG2RAD : 0.0f, 0};
-            s_rateT = attCtrl.stepAngles(s_roll, s_pitch, angT, sticks ? g_ctrl.yaw * DEG2RAD : 0.0f);
+            Vec3 angT{stick.x * DEG2RAD, stick.y * DEG2RAD, 0};
+            s_rateT = attCtrl.stepAngles(s_roll, s_pitch, angT, stick.z * DEG2RAD);
         }
     }
 
@@ -435,8 +461,9 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
     FailsafeMonitor::Input fi;
     fi.armed = arming.armed();
     fi.flying = arming.armed() && !g_state.landed;
-    fi.controlAgeMs = g_ctrl.everReceived ? nowMs - g_ctrl.lastMs : 0xFFFFFFFF / 2;
+    fi.controlAgeMs = g_ctrl.everReceived ? ageMs(nowMs, g_ctrl.lastMs) : 0xFFFFFFFF / 2;
     fi.imuFailStreak = mpu.failStreak();
+    fi.imuAgeMs = nowMs - s_imuGoodMs;
     fi.cellVoltage = (s_battSense && battery.valid()) ? battery.cellV() : 4.0f;  // unknown = no fault
     fi.tilt = fmaxf(fabsf(s_roll), fabsf(s_pitch));
     uint8_t fsFlags = failsafe.update(fi, dt);
@@ -446,17 +473,24 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
         if (FailsafeMonitor::hardFlags(fsFlags)) {
             disarm = true;                      // IMU / critical battery / crash: cut now
         } else if (descent.active()) {
-            disarm = descent.finished();        // ramp done: stop the motors
+            if (descent.finished()) {
+                disarm = true;                  // ramp done: stop the motors
+            } else if (descent.resume(fi.controlAgeMs <= 250 && g_state.mode != FlightMode::Raw,
+                                      g_ctrl.thrust, s_iThrMin, dt)) {
+                descent.reset();
+                Serial.println("failsafe: link back, pilot has control");
+            }
         } else if (fsFlags & FailsafeMonitor::LINK) {
             // Link lost. If we were really flying (thrust above the hover-ish
             // floor, link had been up) level off and sink instead of dropping.
-            if (descent.shouldDescend(g_ctrl.everReceived, g_ctrl.thrust, s_iThrMin, g_state.imuOk)) {
-                descent.start(g_ctrl.thrust);
+            // Uses the thrust really applied, which altitude hold may have set.
+            if (descent.shouldDescend(g_ctrl.everReceived, s_thrustCmd, s_iThrMin, g_state.imuOk)) {
+                descent.start(s_thrustCmd, hoverEst.value(), s_iThrMin);
                 s_rateT = Vec3{};
                 g_state.altholdReq = false;
                 altCtrl.reset();
-                Serial.printf("failsafe: link lost, controlled descent from thrust %.2f\n",
-                              (double)g_ctrl.thrust);
+                Serial.printf("failsafe: link lost, controlled descent from thrust %.2f (hover %.2f)\n",
+                              (double)s_thrustCmd, (double)hoverEst.value());
             } else {
                 disarm = true;
             }
@@ -521,11 +555,11 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
     rateCtrl.setIntegratorActive(arming.armed() && thrust >= s_iThrMin);
 
     if (mode == FlightMode::Raw) {
-        torque = Vec3{g_ctrl.roll, g_ctrl.pitch, g_ctrl.yaw};  // -1..1 torque
+        torque = stick;  // -1..1 torque
         s_rateT = Vec3{};
     } else {
         if (mode == FlightMode::Acro) {
-            s_rateT = Vec3{g_ctrl.roll * DEG2RAD, g_ctrl.pitch * DEG2RAD, g_ctrl.yaw * DEG2RAD};
+            s_rateT = stick * DEG2RAD;
         }  // STAB / AUTO: s_rateT comes from the outer loop above
         torque = rateCtrl.step(s_rateT, est.rates(), dt);
     }
@@ -555,7 +589,9 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
     // ---- Mixer / outputs ----
     float mot[4] = {0, 0, 0, 0};
     if (arming.armed()) {
+        s_thrustCmd = thrust;
         mixer.mix(fmaxf(thrust, s_thrIdle), torque, mot);
+        if (!desc) hoverEst.step(s_thrustCmd, -acc.z, dt);
     } else if (s_motTestVal > 0 && !s_calibrating) {
         if (timeReached(nowMs, s_motTestEndMs)) {
             s_motTestVal = 0;
@@ -563,6 +599,7 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
             mot[s_motTestIdx] = s_motTestVal;  // motor test only while disarmed
         }
     }
+    if (!arming.armed()) { s_thrustCmd = 0; hoverEst.reset(); }
     const uint32_t tD = nowUsRaw();
     for (int i = 0; i < 4; i++) pwm.write(i, mot[i]);
     const uint32_t tE = nowUsRaw();
@@ -597,7 +634,7 @@ static void flightLoopOnce(uint32_t nowUs, uint32_t nowMs) {
     if (tuner.running()) g_state.tuneCycles = (uint8_t)tuner.cycles();
     g_state.altHoldState = (uint8_t)altCtrl.state();
     g_state.uptimeMs = nowMs;
-    g_state.linkAgeMs = g_ctrl.everReceived ? nowMs - g_ctrl.lastMs : 0;
+    g_state.linkAgeMs = g_ctrl.everReceived ? ageMs(nowMs, g_ctrl.lastMs) : 0;
     for (int i = 0; i < 4; i++) g_state.motors[i] = pwm.commanded(i);
 
     // Float-heavy telemetry fields are only consumed at ~20 Hz: publish at 100 Hz.
@@ -716,8 +753,17 @@ static void flightTask(void*) {
     }
 }
 
+// HTTP in its own task, below the comms task: see comms_lock.h.
+static void webTask(void*) {
+    for (;;) {
+        web.poll();
+        delay(2);
+    }
+}
+
 static void commsTask(void*) {
     web.begin();
+    xTaskCreate(webTask, "web", 12288, nullptr, 1, nullptr);
     wsLink.begin();
     udpLink.begin();
     mavlink.begin(Params::instance().u8("MAV_ENABLE") != 0);
@@ -726,11 +772,14 @@ static void commsTask(void*) {
     bool battStarted = false;
 
     for (;;) {
-        uint32_t nowMs = millis();
-        web.poll();
-        wsLink.poll(nowMs);
-        udpLink.poll(nowMs);
-        cli.poll();
+        uint32_t nowMs;
+        {
+            CommsGuard g;
+            nowMs = millis();   // after the wait for the lock, not before
+            wsLink.poll(nowMs);
+            udpLink.poll(nowMs);
+            cli.poll();
+        }
         if (p.u8("MAV_ENABLE")) mavlink.poll(nowMs);
 
         if (nowMs - lastBattMs >= 50 && p.u8("BATT_SENSE")) {
@@ -742,6 +791,7 @@ static void commsTask(void*) {
         // All NVS commits happen here, and never while armed: a flash write
         // stalls the CPU (and with it the flight loop) for tens of ms.
         if (!g_state.armed) {
+            CommsGuard g;
             if (__atomic_load_n(&s_calOut.pending, __ATOMIC_ACQUIRE)) {
                 p.setF32("CAL_GYR_X", s_calOut.bias[0]);
                 p.setF32("CAL_GYR_Y", s_calOut.bias[1]);
@@ -777,7 +827,7 @@ void startTasks() {
     // Hardware bring-up (single ownership of every instance).
     Params& p = Params::instance();
     if (i2c.begin(config::PIN_I2C_SDA, config::PIN_I2C_SCL, config::I2C_HZ)) {
-        s_imuPresent = mpu.begin(i2c);
+        for (int i = 0; i < 3 && !s_imuPresent; i++) s_imuPresent = mpu.begin(i2c);
         g_state.imuOk = s_imuPresent;
         g_state.baroOk = bmp.begin(i2c);
     }
@@ -797,6 +847,7 @@ void startTasks() {
     led.begin(config::PIN_STATUS_LED, config::LED_ACTIVE_LOW);
 
     g_cmdQueue = xQueueCreate(16, sizeof(Command));
+    commsMutex() = xSemaphoreCreateMutex();
     xTaskCreate(flightTask, "flight", 8192, nullptr, 10, &s_flightTask);
     xTaskCreate(commsTask, "comms", 16384, nullptr, 2, nullptr);
 }

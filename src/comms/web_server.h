@@ -1,5 +1,7 @@
 // Wi-Fi + HTTP server: dashboard, telemetry, params, cmd, control, OTA.
-// Runs in the low-priority comms task; never blocks the flight task.
+// begin() runs in the comms task; poll() runs in its own lowest-priority task,
+// because WebServer blocks while a client is slow. Handlers take CommsGuard
+// around shared state, never around socket I/O.
 #pragma once
 
 #include <Arduino.h>
@@ -13,6 +15,7 @@
 #include "../comms/dashboard.h"
 #include "../comms/ota.h"
 #include "../comms/link.h"
+#include "../comms/comms_lock.h"
 
 namespace fc {
 
@@ -57,13 +60,13 @@ public:
         server_.on("/telemetry", HTTP_GET, [this]() {
             std::string s;
             s.reserve(512);
-            buildTelemetry(s);
+            { CommsGuard g; buildTelemetry(s); }
             server_.send(200, "application/json", s.c_str());
         });
         server_.on("/params", HTTP_GET, [this]() {
             std::string s;
             s.reserve(4096);
-            buildParams(s);
+            { CommsGuard g; buildParams(s); }
             server_.send(200, "application/json", s.c_str());
         });
         server_.on("/param", HTTP_POST, [this]() { handleParam(); });
@@ -79,7 +82,16 @@ public:
         server_.begin();
     }
 
-    void poll() { server_.handleClient(); }
+    void poll() {
+        server_.handleClient();   // a whole upload runs inside this call
+        if (updateOk_) {          // flashed, but the client left before the reply
+            updateOk_ = false;
+            rebooting_ = true;
+            queueCommandSimple(CmdType::Reboot);
+        }
+        // Upload ended without a completed image (lost client, broken form).
+        if (g_otaBusy && !rebooting_) session_.abort();
+    }
 
     IPAddress clientPeer() const { return peer_; }
 
@@ -151,7 +163,8 @@ private:
         }
         // Persisting is deferred to the comms-task saver (<= 2 s, and never
         // while armed): an NVS commit stalls the flight loop.
-        bool set = setParamByType(name, val);
+        bool set;
+        { CommsGuard g; set = setParamByType(name, val); }
         cors();
         std::string resp = set ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"unknown param\"}";
         server_.send(set ? 200 : 404, "application/json", resp.c_str());
@@ -164,7 +177,8 @@ private:
         const String& plain = server_.arg("plain");
         if (plain.length() >= sizeof(body)) { tooLarge(); return; }
         snprintf(body, sizeof(body), "%s", plain.c_str());
-        LinkReply r = handleLinkMessage(LINK_HTTP, body, millis());
+        LinkReply r;
+        { CommsGuard g; r = handleLinkMessage(LINK_HTTP, body, millis()); }
         cors();
         std::string resp;
         if (r.ok) {
@@ -182,17 +196,32 @@ private:
             rejected_ = !otaGateOk();
             if (!rejected_) session_.start();
             if (!session_.ready()) rejected_ = true;
+            if (rejected_) {
+                // Answer now and hang up instead of receiving (and discarding)
+                // a megabyte of image over the air while flying.
+                session_.abort();
+                cors();
+                sendUpdateError();
+                server_.client().stop();
+            }
         } else if (up.status == UPLOAD_FILE_WRITE) {
             if (!rejected_) session_.feed(up.buf, up.currentSize);
         } else if (up.status == UPLOAD_FILE_END) {
-            if (rejected_) {
-                session_.abort();
-            } else if (session_.finish()) {
+            if (rejected_) return;
+            if (session_.finish()) {
                 updateOk_ = true;
             } else {
                 session_.abort();
             }
+        } else if (up.status == UPLOAD_FILE_ABORTED) {
+            session_.abort();   // else Update stays "running" and blocks the next upload
         }
+    }
+
+    void sendUpdateError() {
+        server_.send(409, "application/json",
+                     (std::string("{\"ok\":false,\"error\":\"") +
+                      (!otaGateOk() ? otaGateError() : "flash failed") + "\"}").c_str());
     }
 
     void handleUpdateDone() {
@@ -200,11 +229,10 @@ private:
         cors();
         if (updateOk_) {
             server_.send(200, "application/json", "{\"ok\":true,\"rebooting\":true}");
+            rebooting_ = true;
             queueCommandSimple(CmdType::Reboot);
         } else {
-            server_.send(409, "application/json",
-                         (std::string("{\"ok\":false,\"error\":\"") +
-                          (rejected_ ? otaGateError() : "flash failed") + "\"}").c_str());
+            sendUpdateError();
         }
         rejected_ = false;
         updateOk_ = false;
@@ -213,7 +241,7 @@ private:
     WebServer server_{80};
     OtaSession session_;
     IPAddress peer_{};
-    bool rejected_ = false, updateOk_ = false;
+    bool rejected_ = false, updateOk_ = false, rebooting_ = false;
 };
 
 }  // namespace fc

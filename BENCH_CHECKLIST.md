@@ -52,6 +52,14 @@ Work top to bottom. Do not skip a failed item; fix and repeat before the next.
       temporarily read torques via CLI `status`). Final verification is the
       tethered hover in phase 5.
 
+- [ ] Arming is refused with the board on its side or upside down
+      (`armRefusal` = "not level") and works when flat.
+- [ ] Armed at ~0.3 thrust with sticks streaming, start a firmware upload from a
+      second device: it is refused and the sticks keep working (no failsafe).
+- [ ] Armed at ~0.3 thrust, drop Wi-Fi for ~2 s and restore it: AUTO-DESCENT
+      appears, then control comes back.
+- [ ] Armed for 5+ minutes with sticks streaming: no unexplained LINK failsafe.
+
 ## 4. Rate & attitude loops (phase 5, TETHERED, props on only if contained)
 
 - [ ] Keep the dashboard's virtual sticks enabled (or any ~10 Hz `/control`
@@ -61,8 +69,8 @@ Work top to bottom. Do not skip a failed item; fix and repeat before the next.
 - [ ] Yaw direction check (first untethered hop): command `yaw +` (nose right).
       If the craft yaws left, flip `YAW_REVERSE`. This is the one sign that
       cannot be checked with props off — verify with 10 cm of altitude.
-- [ ] Failsafe drill: arm (props off), kill Wi-Fi → disarm within
-      `CTRL_LINK_TIMEOUT` (1 s). Repeat with `/update` while armed → rejected
+- [ ] Failsafe drill: arm (props off), kill Wi-Fi → failsafe within
+      `CTRL_LINK_MS` (1 s): disarm at idle, descent then disarm with thrust up. Repeat with `/update` while armed → rejected
       with HTTP 409.
 - [ ] Battery drill: set `BATT_CRIT` above actual voltage → disarm triggers;
       restore after test.

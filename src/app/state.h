@@ -1,6 +1,6 @@
 // Shared flight state and command plumbing. Single-writer-per-field rule
-// (SPEC §10): g_state is written by the flight task only, g_ctrl by the comms
-// task only. Anything the comms side wants the flight task to change (mode,
+// (SPEC §10): g_state is written by the flight task only, g_ctrl by the
+// comms side only (comms and HTTP tasks, under CommsGuard). Anything the comms side wants the flight task to change (mode,
 // altitude-hold request, arm, ...) goes through the command queue, so no field
 // ever has two writers. 32-bit aligned values are word-atomic on RISC-V;
 // telemetry-only consumers tolerate tearing across field groups.
@@ -72,6 +72,9 @@ struct FlightState {
 extern FlightState g_state;
 extern ControlInput g_ctrl;
 extern QueueHandle_t g_cmdQueue;
+// Firmware upload in progress (written by the HTTP task only): the flight task
+// refuses arming and motor tests while set.
+extern volatile bool g_otaBusy;
 
 inline void queueCommand(const Command& c) {
     xQueueSend(g_cmdQueue, &c, 0);
